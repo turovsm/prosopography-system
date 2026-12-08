@@ -274,6 +274,13 @@ TEST(SellersOffsetTest, NegativeAndBoundaryCases) {
         find_quote_offset(chunk, "Семеновском", 0, std::numeric_limits<double>::quiet_NaN())
             .has_value());
 
+    // Out-of-range and non-finite error ratios (> 1.0, +inf, -inf)
+    EXPECT_FALSE(find_quote_offset("a", "b", 0, 1e10).has_value());
+    EXPECT_FALSE(
+        find_quote_offset("a", "b", 0, std::numeric_limits<double>::infinity()).has_value());
+    EXPECT_FALSE(
+        find_quote_offset("a", "b", 0, -std::numeric_limits<double>::infinity()).has_value());
+
     // Empty / whitespace-only inputs
     EXPECT_FALSE(find_quote_offset("", "тест").has_value());
     EXPECT_FALSE(find_quote_offset(chunk, "").has_value());
@@ -332,6 +339,16 @@ TEST(SellersOffsetTest, BatchMatchesSingleThreadedAcrossThreads) {
 
     EXPECT_TRUE(find_quote_offsets_batch(chunk, {}, base_offset).empty());
     EXPECT_THROW((void)find_quote_offsets_batch(chunk, quotes, -5), std::invalid_argument);
+}
+
+TEST(SellersOffsetTest, BatchPropagatesWorkerExceptionsWithoutTerminate) {
+    const std::vector<std::string> quotes = {"a", "a", "a", "a"};
+    constexpr int32_t overflow_base = std::numeric_limits<int32_t>::max();
+
+    EXPECT_THROW((void)find_quote_offsets_batch("a", quotes, overflow_base, 0.25, 1),
+                 std::overflow_error);
+    EXPECT_THROW((void)find_quote_offsets_batch("a", quotes, overflow_base, 0.25, 2),
+                 std::overflow_error);
 }
 
 } // namespace

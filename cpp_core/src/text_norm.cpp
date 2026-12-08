@@ -5,7 +5,9 @@
 #include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <exception>
 #include <limits>
+#include <mutex>
 #include <numeric>
 #include <stdexcept>
 #include <thread>
@@ -270,10 +272,12 @@ void normalize_stream(const std::string_view utf8_text, const EmitFn& emit) {
                                             const std::size_t norm_end, const int32_t edit_distance,
                                             const std::size_t quote_len,
                                             const int32_t chunk_base_u32_offset) {
-    const int32_t orig_start = chunk_norm.norm_to_orig[norm_start];
-    const int32_t orig_end = chunk_norm.norm_to_orig[norm_end - 1] + 1;
+    const int64_t start_64 =
+        static_cast<int64_t>(chunk_norm.norm_to_orig[norm_start]) + chunk_base_u32_offset;
+    const int64_t end_64 =
+        static_cast<int64_t>(chunk_norm.norm_to_orig[norm_end - 1]) + 1 + chunk_base_u32_offset;
 
-    if (chunk_base_u32_offset > std::numeric_limits<int32_t>::max() - orig_end) {
+    if (end_64 > std::numeric_limits<int32_t>::max()) {
         throw std::overflow_error("Offset addition exceeds int32_t capacity");
     }
 
@@ -281,8 +285,8 @@ void normalize_stream(const std::string_view utf8_text, const EmitFn& emit) {
     const double similarity = std::max(0.0, 1.0 - error_rate);
 
     return OffsetMatch{
-        .char_start = orig_start + chunk_base_u32_offset,
-        .char_end = orig_end + chunk_base_u32_offset,
+        .char_start = static_cast<int32_t>(start_64),
+        .char_end = static_cast<int32_t>(end_64),
         .edit_distance = edit_distance,
         .similarity = similarity,
     };
@@ -356,11 +360,15 @@ void normalize_stream(const std::string_view utf8_text, const EmitFn& emit) {
     return best_len;
 }
 
+[[nodiscard]] constexpr bool is_valid_error_ratio(const double ratio) noexcept {
+    return std::isfinite(ratio) && ratio >= 0.0 && ratio <= 1.0;
+}
+
 [[nodiscard]] std::optional<OffsetMatch>
 find_quote_offset_precomputed(const NormalizedText& chunk_norm, const std::string_view quote_utf8,
                               const int32_t chunk_base_u32_offset, const double max_error_ratio,
                               std::vector<int32_t>& prev, std::vector<int32_t>& curr) {
-    if (chunk_norm.text.empty() || max_error_ratio < 0.0 || std::isnan(max_error_ratio)) {
+    if (chunk_norm.text.empty() || !is_valid_error_ratio(max_error_ratio)) {
         return std::nullopt;
     }
 
@@ -374,6 +382,10 @@ find_quote_offset_precomputed(const NormalizedText& chunk_norm, const std::strin
     }
 
     const std::size_t m = quote_norm.size();
+    if (m >= static_cast<std::size_t>(std::numeric_limits<int32_t>::max())) {
+        throw std::length_error("Quote exceeds int32_t capacity");
+    }
+
     if (const std::size_t exact_pos = chunk_norm.text.find(quote_norm);
         exact_pos != std::u32string::npos) {
         return make_offset_match(chunk_norm, exact_pos, exact_pos + m, 0, m, chunk_base_u32_offset);
@@ -398,6 +410,47 @@ find_quote_offset_precomputed(const NormalizedText& chunk_norm, const std::strin
 
     return make_offset_match(chunk_norm, fwd.best_end_norm - best_len, fwd.best_end_norm,
                              fwd.best_dist, m, chunk_base_u32_offset);
+}
+
+struct BatchContext {
+    const NormalizedText& chunk_norm;
+    std::span<const std::string> quotes_utf8;
+    std::vector<std::optional<OffsetMatch>>& results;
+    int32_t chunk_base_u32_offset;
+    double max_error_ratio;
+    std::atomic<std::size_t> next_idx{0};
+    std::atomic<bool> failed{false};
+    std::mutex exc_mutex;
+    std::exception_ptr first_exception;
+
+    BatchContext(const NormalizedText& chunk_norm_ref, const std::span<const std::string> quotes,
+                 std::vector<std::optional<OffsetMatch>>& results_ref, const int32_t base_offset,
+                 const double error_ratio) noexcept
+        : chunk_norm(chunk_norm_ref), quotes_utf8(quotes), results(results_ref),
+          chunk_base_u32_offset(base_offset), max_error_ratio(error_ratio) {}
+};
+
+void run_batch_worker(BatchContext& ctx) noexcept {
+    std::vector<int32_t> prev;
+    std::vector<int32_t> curr;
+    while (!ctx.failed.load()) {
+        const std::size_t idx = ctx.next_idx.fetch_add(1);
+        if (idx >= ctx.quotes_utf8.size()) {
+            break;
+        }
+        try {
+            ctx.results[idx] = find_quote_offset_precomputed(ctx.chunk_norm, ctx.quotes_utf8[idx],
+                                                             ctx.chunk_base_u32_offset,
+                                                             ctx.max_error_ratio, prev, curr);
+        } catch (...) {
+            const std::scoped_lock lock(ctx.exc_mutex);
+            if (!ctx.first_exception) {
+                ctx.first_exception = std::current_exception();
+            }
+            ctx.failed.store(true);
+            return;
+        }
+    }
 }
 
 } // namespace
@@ -493,7 +546,7 @@ std::vector<std::optional<OffsetMatch>> find_quote_offsets_batch(
     }
 
     const NormalizedText chunk_norm = normalize_historical_ru_with_map(chunk_utf8);
-    if (chunk_norm.text.empty() || max_error_ratio < 0.0 || std::isnan(max_error_ratio)) {
+    if (chunk_norm.text.empty() || !is_valid_error_ratio(max_error_ratio)) {
         return results;
     }
 
@@ -516,25 +569,18 @@ std::vector<std::optional<OffsetMatch>> find_quote_offsets_batch(
         return results;
     }
 
-    std::atomic<std::size_t> next_idx{0};
-    std::vector<std::jthread> workers;
-    workers.reserve(worker_count);
+    BatchContext ctx(chunk_norm, quotes_utf8, results, chunk_base_u32_offset, max_error_ratio);
+    {
+        // Enclosing scope guarantees all jthreads join before inspecting exceptions or returning
+        std::vector<std::jthread> workers;
+        workers.reserve(worker_count);
+        for (uint32_t t = 0; t < worker_count; ++t) {
+            workers.emplace_back([&ctx]() { run_batch_worker(ctx); });
+        }
+    }
 
-    for (uint32_t t = 0; t < worker_count; ++t) {
-        workers.emplace_back([&chunk_norm, &quotes_utf8, &results, &next_idx, chunk_base_u32_offset,
-                              max_error_ratio]() {
-            std::vector<int32_t> prev;
-            std::vector<int32_t> curr;
-            while (true) {
-                const std::size_t idx = next_idx.fetch_add(1);
-                if (idx >= quotes_utf8.size()) {
-                    break;
-                }
-                results[idx] = find_quote_offset_precomputed(chunk_norm, quotes_utf8[idx],
-                                                             chunk_base_u32_offset, max_error_ratio,
-                                                             prev, curr);
-            }
-        });
+    if (ctx.first_exception) {
+        std::rethrow_exception(ctx.first_exception);
     }
 
     return results;
