@@ -21,18 +21,18 @@ constexpr char32_t kCyrillicHardSignLower = 0x044AU; // 'ъ'
 
 [[nodiscard]] constexpr bool is_whitespace(const char32_t cp) noexcept {
     switch (cp) {
-        case U' ':
-        case U'\t':
-        case U'\n':
-        case U'\r':
-        case U'\v':
-        case U'\f':
-        case 0x00A0U: // NO-BREAK SPACE
-        case 0x202FU: // NARROW NO-BREAK SPACE
-        case 0x3000U: // IDEOGRAPHIC SPACE
-            return true;
-        default:
-            return cp >= 0x2000U && cp <= 0x200AU; // Typographic spaces (en quad .. hair space)
+    case U' ':
+    case U'\t':
+    case U'\n':
+    case U'\r':
+    case U'\v':
+    case U'\f':
+    case 0x00A0U: // NO-BREAK SPACE
+    case 0x202FU: // NARROW NO-BREAK SPACE
+    case 0x3000U: // IDEOGRAPHIC SPACE
+        return true;
+    default:
+        return cp >= 0x2000U && cp <= 0x200AU; // Typographic spaces (en quad .. hair space)
     }
 }
 
@@ -53,26 +53,26 @@ constexpr char32_t kCyrillicHardSignLower = 0x044AU; // 'ъ'
     }
 
     switch (cp) {
-        case 0x0401U: // Ё
-        case 0x0451U: // ё
-        case 0x0462U: // Ѣ
-        case 0x0463U: // ѣ
-            return 0x0435U; // е
+    case 0x0401U: // Ё
+    case 0x0451U: // ё
+    case 0x0462U: // Ѣ
+    case 0x0463U: // ѣ
+        return 0x0435U; // е
 
-        case 0x0406U: // І
-        case 0x0456U: // і
-        case 0x0407U: // Ї
-        case 0x0457U: // ї
-        case 0x0474U: // Ѵ
-        case 0x0475U: // ѵ
-            return 0x0438U; // и
+    case 0x0406U: // І
+    case 0x0456U: // і
+    case 0x0407U: // Ї
+    case 0x0457U: // ї
+    case 0x0474U: // Ѵ
+    case 0x0475U: // ѵ
+        return 0x0438U; // и
 
-        case 0x0472U: // Ѳ
-        case 0x0473U: // ѳ
-            return 0x0444U; // ф
+    case 0x0472U: // Ѳ
+    case 0x0473U: // ѳ
+        return 0x0444U; // ф
 
-        default:
-            return cp;
+    default:
+        return cp;
     }
 }
 
@@ -92,8 +92,7 @@ constexpr char32_t kCyrillicHardSignLower = 0x044AU; // 'ъ'
             const auto b1 = static_cast<uint8_t>(utf8[pos + 1]);
             if (is_continuation_byte(b1)) {
                 const char32_t cp =
-                    (static_cast<char32_t>(b0 & 0x1FU) << 6) |
-                    static_cast<char32_t>(b1 & 0x3FU);
+                    (static_cast<char32_t>(b0 & 0x1FU) << 6) | static_cast<char32_t>(b1 & 0x3FU);
                 if (cp >= 0x80U) {
                     pos += 2;
                     return cp;
@@ -109,10 +108,9 @@ constexpr char32_t kCyrillicHardSignLower = 0x044AU; // 'ъ'
             const auto b1 = static_cast<uint8_t>(utf8[pos + 1]);
             const auto b2 = static_cast<uint8_t>(utf8[pos + 2]);
             if (is_continuation_byte(b1) && is_continuation_byte(b2)) {
-                const char32_t cp =
-                    (static_cast<char32_t>(b0 & 0x0FU) << 12) |
-                    (static_cast<char32_t>(b1 & 0x3FU) << 6) |
-                    static_cast<char32_t>(b2 & 0x3FU);
+                const char32_t cp = (static_cast<char32_t>(b0 & 0x0FU) << 12) |
+                                    (static_cast<char32_t>(b1 & 0x3FU) << 6) |
+                                    static_cast<char32_t>(b2 & 0x3FU);
                 if (cp >= 0x800U && !is_surrogate(cp)) {
                     pos += 3;
                     return cp;
@@ -128,13 +126,11 @@ constexpr char32_t kCyrillicHardSignLower = 0x044AU; // 'ъ'
             const auto b1 = static_cast<uint8_t>(utf8[pos + 1]);
             const auto b2 = static_cast<uint8_t>(utf8[pos + 2]);
             const auto b3 = static_cast<uint8_t>(utf8[pos + 3]);
-            if (is_continuation_byte(b1) && is_continuation_byte(b2) &&
-                is_continuation_byte(b3)) {
-                const char32_t cp =
-                    (static_cast<char32_t>(b0 & 0x07U) << 18) |
-                    (static_cast<char32_t>(b1 & 0x3FU) << 12) |
-                    (static_cast<char32_t>(b2 & 0x3FU) << 6) |
-                    static_cast<char32_t>(b3 & 0x3FU);
+            if (is_continuation_byte(b1) && is_continuation_byte(b2) && is_continuation_byte(b3)) {
+                const char32_t cp = (static_cast<char32_t>(b0 & 0x07U) << 18) |
+                                    (static_cast<char32_t>(b1 & 0x3FU) << 12) |
+                                    (static_cast<char32_t>(b2 & 0x3FU) << 6) |
+                                    static_cast<char32_t>(b3 & 0x3FU);
                 if (cp >= 0x10000U && cp <= kMaxUnicodeCodepoint) {
                     pos += 4;
                     return cp;
@@ -173,8 +169,7 @@ void append_utf8(std::string& out, char32_t cp) {
 
 // Single-pass UTF-8 streaming normalizer with 1-codepoint lookahead to avoid
 // intermediate UTF-32 buffer allocations.
-template <typename EmitFn>
-void normalize_stream(const std::string_view utf8_text, EmitFn&& emit) {
+template <typename EmitFn> void normalize_stream(const std::string_view utf8_text, EmitFn&& emit) {
     if (utf8_text.empty()) {
         return;
     }
@@ -272,9 +267,7 @@ std::string normalize_historical_ru(const std::string_view utf8_text) {
     std::string out;
     out.reserve(utf8_text.size());
 
-    normalize_stream(utf8_text, [&out](const char32_t cp, std::size_t) {
-        append_utf8(out, cp);
-    });
+    normalize_stream(utf8_text, [&out](const char32_t cp, std::size_t) { append_utf8(out, cp); });
 
     return out;
 }

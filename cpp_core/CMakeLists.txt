@@ -8,6 +8,8 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(PROSOPO_BUILD_TESTS "Build C++ GoogleTest suite" ON)
 option(PROSOPO_BUILD_PYTHON "Build Python nanobind extension" OFF)
+option(PROSOPO_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+option(PROSOPO_ENABLE_SANITIZERS "Enable ASan and UBSan (GCC/Clang)" OFF)
 
 add_library(prosopography_core STATIC
         src/text_norm.cpp
@@ -21,10 +23,26 @@ target_include_directories(prosopography_core
 set_target_properties(prosopography_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(MSVC)
-    target_compile_options(prosopography_core PRIVATE /W4 /permissive-)
+    set(PROSOPO_WARN_FLAGS /W4 /permissive-)
+    if(PROSOPO_WARNINGS_AS_ERRORS)
+        list(APPEND PROSOPO_WARN_FLAGS /WX)
+    endif()
 else()
-    target_compile_options(prosopography_core PRIVATE
-            -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+    set(PROSOPO_WARN_FLAGS -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion)
+    if(PROSOPO_WARNINGS_AS_ERRORS)
+        list(APPEND PROSOPO_WARN_FLAGS -Werror)
+    endif()
+endif()
+
+target_compile_options(prosopography_core PRIVATE ${PROSOPO_WARN_FLAGS})
+
+if(PROSOPO_ENABLE_SANITIZERS AND NOT MSVC)
+    target_compile_options(prosopography_core PUBLIC
+            -fsanitize=address,undefined
+            -fno-omit-frame-pointer
+    )
+    target_link_options(prosopography_core PUBLIC
+            -fsanitize=address,undefined
     )
 endif()
 
@@ -42,6 +60,7 @@ if(PROSOPO_BUILD_TESTS)
     add_executable(prosopography_tests
             tests/test_text_norm.cpp
     )
+    target_compile_options(prosopography_tests PRIVATE ${PROSOPO_WARN_FLAGS})
     target_link_libraries(prosopography_tests PRIVATE
             prosopography_core
             GTest::gtest_main

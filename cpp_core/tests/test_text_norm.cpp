@@ -1,8 +1,7 @@
 #include "prosopography/text_norm.h"
 
-#include <gtest/gtest.h>
-
 #include <array>
+#include <gtest/gtest.h>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -74,7 +73,9 @@ TEST(TextNormTest, Utf8ToUtf32_MalformedInput) {
     EXPECT_EQ(utf8_to_utf32("\xF4\x90\x80\x80"), U"\uFFFD\uFFFD\uFFFD\uFFFD");
 
     // Resync to valid multi-byte Cyrillic immediately after invalid byte
-    EXPECT_EQ(utf8_to_utf32("\xFF" "АБ"), U"\uFFFDАБ");
+    EXPECT_EQ(utf8_to_utf32("\xFF"
+                            "АБ"),
+              U"\uFFFDАБ");
 }
 
 TEST(TextNormTest, Utf32ToUtf8_ValidBoundariesAndInvalidCodepoints) {
@@ -84,10 +85,8 @@ TEST(TextNormTest, Utf32ToUtf8_ValidBoundariesAndInvalidCodepoints) {
     EXPECT_EQ(utf32_to_utf8(utf8_to_utf32(original)), original);
 
     // Exact encoding boundaries
-    const std::u32string boundaries = {
-        0x0000U, 0x007FU, 0x0080U, 0x07FFU, 0x0800U,
-        0xD7FFU, 0xE000U, 0xFFFFU, 0x10000U, 0x10FFFFU
-    };
+    const std::u32string boundaries = {0x0000U, 0x007FU, 0x0080U, 0x07FFU,  0x0800U,
+                                       0xD7FFU, 0xE000U, 0xFFFFU, 0x10000U, 0x10FFFFU};
     EXPECT_EQ(utf8_to_utf32(utf32_to_utf8(boundaries)), boundaries);
 
     // Invalid codepoints (surrogate boundaries and > U+10FFFF) become U+FFFD
@@ -96,50 +95,28 @@ TEST(TextNormTest, Utf32ToUtf8_ValidBoundariesAndInvalidCodepoints) {
 }
 
 TEST(TextNormTest, NormalizeHistoricalRu_PreReformLettersAndCase) {
-    EXPECT_EQ(
-        normalize_historical_ru_with_map("Ивановъ Петръ Сергѣевичъ").text,
-        U"иванов петр сергеевич"
-    );
-    EXPECT_EQ(
-        normalize_historical_ru_with_map("ИВАНОВЪ ПЕТРЪ СЕРГѢЕВИЧЪ").text,
-        U"иванов петр сергеевич"
-    );
-    EXPECT_EQ(
-        normalize_historical_ru_with_map("Ѳедоръ и ѳедоръ").text,
-        U"федор и федор"
-    );
-    EXPECT_EQ(
-        normalize_historical_ru_with_map("Іванъ, Їисусъ, Сѵнодъ").text,
-        U"иван, иисус, синод"
-    );
-    EXPECT_EQ(
-        normalize_historical_ru_with_map("Ёлка и ёжикъ").text,
-        U"елка и ежик"
-    );
-    EXPECT_EQ(
-        normalize_historical_ru_with_map("St. Petersburg, 1825!").text,
-        U"st. petersburg, 1825!"
-    );
+    EXPECT_EQ(normalize_historical_ru_with_map("Ивановъ Петръ Сергѣевичъ").text,
+              U"иванов петр сергеевич");
+    EXPECT_EQ(normalize_historical_ru_with_map("ИВАНОВЪ ПЕТРЪ СЕРГѢЕВИЧЪ").text,
+              U"иванов петр сергеевич");
+    EXPECT_EQ(normalize_historical_ru_with_map("Ѳедоръ и ѳедоръ").text, U"федор и федор");
+    EXPECT_EQ(normalize_historical_ru_with_map("Іванъ, Їисусъ, Сѵнодъ").text,
+              U"иван, иисус, синод");
+    EXPECT_EQ(normalize_historical_ru_with_map("Ёлка и ёжикъ").text, U"елка и ежик");
+    EXPECT_EQ(normalize_historical_ru_with_map("St. Petersburg, 1825!").text,
+              U"st. petersburg, 1825!");
 }
 
 TEST(TextNormTest, NormalizeHistoricalRu_HardSignEdgeCases) {
     // Medial hard sign preserved; final stripped before space, comma, hyphen, and period
     EXPECT_EQ(
-        normalize_historical_ru_with_map(
-            "Объявленіе о съѣздѣ въ Москвѣ, изъ-за непогоды."
-        ).text,
-        U"объявление о съезде в москве, из-за непогоды."
-    );
+        normalize_historical_ru_with_map("Объявленіе о съѣздѣ въ Москвѣ, изъ-за непогоды.").text,
+        U"объявление о съезде в москве, из-за непогоды.");
     // Uppercase medial 'Ъ' lowercased and preserved; uppercase final 'Ъ' stripped
-    EXPECT_EQ(
-        normalize_historical_ru_with_map("ОБЪЯВЛЕНІЕ О СЪѢЗДѢ ВЪ МОСКВѢ").text,
-        U"объявление о съезде в москве"
-    );
+    EXPECT_EQ(normalize_historical_ru_with_map("ОБЪЯВЛЕНІЕ О СЪѢЗДѢ ВЪ МОСКВѢ").text,
+              U"объявление о съезде в москве");
     // Final hard sign before quotes/parentheses/semicolon
-    EXPECT_EQ(
-        normalize_historical_ru_with_map("(Петръ); «Иванъ»!").text,
-        U"(петр); «иван»!"
-    );
+    EXPECT_EQ(normalize_historical_ru_with_map("(Петръ); «Иванъ»!").text, U"(петр); «иван»!");
     // Single-character inputs and isolated hard signs
     EXPECT_TRUE(normalize_historical_ru_with_map("ъ").text.empty());
     EXPECT_TRUE(normalize_historical_ru_with_map("Ъ").text.empty());
@@ -150,10 +127,10 @@ TEST(TextNormTest, NormalizeHistoricalRu_HardSignEdgeCases) {
 }
 
 TEST(TextNormTest, NormalizeHistoricalRu_WhitespaceCollapsing) {
-    // ASCII whitespace + NBSP (U+00A0) + Thin Space (U+2009) + Narrow NBSP (U+202F) + Ideographic (U+3000)
+    // ASCII whitespace + NBSP (U+00A0) + Thin Space (U+2009) + Narrow NBSP (U+202F) + Ideographic
+    // (U+3000)
     const NormalizedText res = normalize_historical_ru_with_map(
-        "  \tПетръ\r\n\xC2\xA0\xE2\x80\x89\xE2\x80\xAF\xE3\x80\x80Ивановъ  "
-    );
+        "  \tПетръ\r\n\xC2\xA0\xE2\x80\x89\xE2\x80\xAF\xE3\x80\x80Ивановъ  ");
     EXPECT_EQ(res.text, U"петр иванов");
     EXPECT_EQ(res.text.size(), res.norm_to_orig.size());
 
@@ -169,7 +146,8 @@ TEST(TextNormTest, NormalizeHistoricalRu_WhitespaceCollapsing) {
 
 TEST(TextNormTest, NormalizeHistoricalRu_OffsetMapAccuracy) {
     // UTF-32 indices of "  Въ  Москвѣ  ":
-    // 0:' ', 1:' ', 2:'В', 3:'ъ', 4:' ', 5:' ', 6:'М', 7:'о', 8:'с', 9:'к', 10:'в', 11:'ѣ', 12:' ', 13:' '
+    // 0:' ', 1:' ', 2:'В', 3:'ъ', 4:' ', 5:' ', 6:'М', 7:'о', 8:'с', 9:'к', 10:'в', 11:'ѣ', 12:' ',
+    // 13:' '
     const NormalizedText res = normalize_historical_ru_with_map("  Въ  Москвѣ  ");
 
     EXPECT_EQ(res.text, U"в москве");
@@ -195,8 +173,7 @@ TEST(TextNormTest, NormalizeHistoricalRu_Utf8MatchesWithMap) {
         "ИВАНОВЪ Петръ Сергѣевичъ",
         "Объявленіе о съѣздѣ въ Москвѣ, изъ-за непогоды.",
         "  \tѲедоръ\xC2\xA0  Сѵнодъ  ",
-        "а ъ б"
-    };
+        "а ъ б"};
 
     for (const std::string_view sample : samples) {
         const NormalizedText mapped = normalize_historical_ru_with_map(sample);

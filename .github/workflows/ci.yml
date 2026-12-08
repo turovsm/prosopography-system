@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpp-core:
+    name: C++20 Core (Format, Lint, ASan/UBSan, Test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cpp_core
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: sudo apt-get update && sudo apt-get install -y clang clang-format clang-tidy
+
+      - name: Check formatting (clang-format)
+        run: |
+          find include src tests -type f \( -name '*.h' -o -name '*.cpp' \) \
+            -exec clang-format --dry-run --Werror {} +
+
+      - name: Configure CMake (Clang + Werror + ASan/UBSan)
+        env:
+          CXX: clang++
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DPROSOPO_BUILD_TESTS=ON \
+            -DPROSOPO_WARNINGS_AS_ERRORS=ON \
+            -DPROSOPO_ENABLE_SANITIZERS=ON
+
+      - name: Build
+        run: cmake --build build -j
+
+      - name: Run clang-tidy
+        run: |
+          find src -type f -name '*.cpp' -exec clang-tidy -p build {} +
+
+      - name: Run GoogleTest under ASan/UBSan
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build --output-on-failure
