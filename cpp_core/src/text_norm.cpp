@@ -1,8 +1,14 @@
 #include "prosopography/text_norm.h"
 
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
+#include <thread>
 
 namespace prosopo {
 namespace {
@@ -10,9 +16,40 @@ namespace {
 constexpr char32_t kReplacementChar = U'\uFFFD';
 constexpr char32_t kMaxUnicodeCodepoint = 0x10FFFFU;
 constexpr char32_t kCyrillicHardSignLower = 0x044AU; // 'ъ'
+constexpr std::size_t kMinBatchParallelSize = 4;
 
-[[nodiscard]] constexpr bool is_continuation_byte(const uint8_t b) noexcept {
-    return (b & 0xC0U) == 0x80U;
+// Direct lookup tables for Russian phonetic blocking (Cyrillic а..я and ASCII a..z).
+// Vowels: а/о -> A, е/и/й/ы/э/я -> I, у/ю -> U. Paired consonants merge to voiceless.
+constexpr std::array<char, 32> kCyrillicPhonetic = {
+    'A', 'P', 'F',  'K', 'T',  'I', 'J', 'S', // а б в г д е ж з
+    'I', 'I', 'K',  'L', 'M',  'N', 'A', 'P', // и й к л м н о п
+    'R', 'S', 'T',  'U', 'F',  'H', 'C', 'C', // р с т у ф х ц ч
+    'J', 'J', '\0', 'I', '\0', 'I', 'U', 'I' // ш щ ъ ы ь э ю я
+};
+
+constexpr std::array<char, 26> kAsciiPhonetic = {'A', 'P', 'K', 'T', 'I', 'F', 'K', 'H', 'I',
+                                                 'J', 'K', 'L', 'M', 'N', 'A', 'P', 'K', 'R',
+                                                 'S', 'T', 'U', 'F', 'F', 'S', 'I', 'S'};
+
+struct StreamState {
+    bool emitted_any = false;
+    bool pending_space = false;
+    std::size_t pending_space_orig_idx = 0;
+};
+
+struct EmittedChars {
+    std::array<char32_t, 2> chars{};
+    std::array<std::size_t, 2> indices{};
+    std::size_t count = 0;
+};
+
+struct ForwardPassResult {
+    int32_t best_dist = 0;
+    std::size_t best_end_norm = 0;
+};
+
+[[nodiscard]] constexpr bool is_continuation_byte(const std::byte b) noexcept {
+    return (b & std::byte{0xC0}) == std::byte{0x80};
 }
 
 [[nodiscard]] constexpr bool is_surrogate(const char32_t cp) noexcept {
@@ -76,69 +113,60 @@ constexpr char32_t kCyrillicHardSignLower = 0x044AU; // 'ъ'
     }
 }
 
+[[nodiscard]] constexpr char map_to_phonetic_ascii(const char32_t norm_cp) noexcept {
+    if (norm_cp >= 0x0430U && norm_cp <= 0x044FU) {
+        return kCyrillicPhonetic[norm_cp - 0x0430U];
+    }
+    if (norm_cp >= U'a' && norm_cp <= U'z') {
+        return kAsciiPhonetic[norm_cp - U'a'];
+    }
+    return '\0';
+}
+
+[[nodiscard]] char32_t decode_multibyte(const std::string_view utf8, std::size_t& pos,
+                                        const std::size_t seq_len, const std::byte lead_mask,
+                                        const char32_t min_cp) noexcept {
+    if (pos + seq_len > utf8.size()) {
+        ++pos;
+        return kReplacementChar;
+    }
+
+    auto cp = std::to_integer<char32_t>(static_cast<std::byte>(utf8[pos]) & lead_mask);
+    for (std::size_t k = 1; k < seq_len; ++k) {
+        const auto cont = static_cast<std::byte>(utf8[pos + k]);
+        if (!is_continuation_byte(cont)) {
+            ++pos;
+            return kReplacementChar;
+        }
+        cp = (cp << 6) | std::to_integer<char32_t>(cont & std::byte{0x3F});
+    }
+
+    if (cp < min_cp || cp > kMaxUnicodeCodepoint || is_surrogate(cp)) {
+        ++pos;
+        return kReplacementChar;
+    }
+
+    pos += seq_len;
+    return cp;
+}
+
 // Decodes one RFC 3629 UTF-8 codepoint starting at `pos` and advances `pos`.
 // On malformed input, advances by 1 byte and returns U+FFFD to preserve resync.
 [[nodiscard]] char32_t decode_next_utf8(const std::string_view utf8, std::size_t& pos) noexcept {
-    const std::size_t n = utf8.size();
-    const auto b0 = static_cast<uint8_t>(utf8[pos]);
+    const auto b0 = static_cast<std::byte>(utf8[pos]);
 
-    if ((b0 & 0x80U) == 0x00U) {
+    if ((b0 & std::byte{0x80}) == std::byte{0x00}) {
         ++pos;
-        return static_cast<char32_t>(b0);
+        return std::to_integer<char32_t>(b0);
     }
-
-    if ((b0 & 0xE0U) == 0xC0U) {
-        if (pos + 1 < n) {
-            const auto b1 = static_cast<uint8_t>(utf8[pos + 1]);
-            if (is_continuation_byte(b1)) {
-                const char32_t cp =
-                    (static_cast<char32_t>(b0 & 0x1FU) << 6) | static_cast<char32_t>(b1 & 0x3FU);
-                if (cp >= 0x80U) {
-                    pos += 2;
-                    return cp;
-                }
-            }
-        }
-        ++pos;
-        return kReplacementChar;
+    if ((b0 & std::byte{0xE0}) == std::byte{0xC0}) {
+        return decode_multibyte(utf8, pos, 2, std::byte{0x1F}, 0x80U);
     }
-
-    if ((b0 & 0xF0U) == 0xE0U) {
-        if (pos + 2 < n) {
-            const auto b1 = static_cast<uint8_t>(utf8[pos + 1]);
-            const auto b2 = static_cast<uint8_t>(utf8[pos + 2]);
-            if (is_continuation_byte(b1) && is_continuation_byte(b2)) {
-                const char32_t cp = (static_cast<char32_t>(b0 & 0x0FU) << 12) |
-                                    (static_cast<char32_t>(b1 & 0x3FU) << 6) |
-                                    static_cast<char32_t>(b2 & 0x3FU);
-                if (cp >= 0x800U && !is_surrogate(cp)) {
-                    pos += 3;
-                    return cp;
-                }
-            }
-        }
-        ++pos;
-        return kReplacementChar;
+    if ((b0 & std::byte{0xF0}) == std::byte{0xE0}) {
+        return decode_multibyte(utf8, pos, 3, std::byte{0x0F}, 0x800U);
     }
-
-    if ((b0 & 0xF8U) == 0xF0U) {
-        if (pos + 3 < n) {
-            const auto b1 = static_cast<uint8_t>(utf8[pos + 1]);
-            const auto b2 = static_cast<uint8_t>(utf8[pos + 2]);
-            const auto b3 = static_cast<uint8_t>(utf8[pos + 3]);
-            if (is_continuation_byte(b1) && is_continuation_byte(b2) && is_continuation_byte(b3)) {
-                const char32_t cp = (static_cast<char32_t>(b0 & 0x07U) << 18) |
-                                    (static_cast<char32_t>(b1 & 0x3FU) << 12) |
-                                    (static_cast<char32_t>(b2 & 0x3FU) << 6) |
-                                    static_cast<char32_t>(b3 & 0x3FU);
-                if (cp >= 0x10000U && cp <= kMaxUnicodeCodepoint) {
-                    pos += 4;
-                    return cp;
-                }
-            }
-        }
-        ++pos;
-        return kReplacementChar;
+    if ((b0 & std::byte{0xF8}) == std::byte{0xF0}) {
+        return decode_multibyte(utf8, pos, 4, std::byte{0x07}, 0x10000U);
     }
 
     ++pos;
@@ -167,9 +195,44 @@ void append_utf8(std::string& out, char32_t cp) {
     }
 }
 
+[[nodiscard]] EmittedChars step_normalizer(const char32_t curr_cp, const std::size_t curr_u32_idx,
+                                           const bool has_next, const char32_t next_cp,
+                                           StreamState& state) noexcept {
+    EmittedChars out;
+    if (is_whitespace(curr_cp)) {
+        if (state.emitted_any && !state.pending_space) {
+            state.pending_space = true;
+            state.pending_space_orig_idx = curr_u32_idx;
+        }
+        return out;
+    }
+
+    const char32_t norm_cp = normalize_char(curr_cp);
+
+    // Drop word-final hard sign before flushing pending_space so an isolated 'ъ'
+    // between spaces never emits duplicate or trailing spaces.
+    if (norm_cp == kCyrillicHardSignLower && (!has_next || !is_letter(next_cp))) {
+        return out;
+    }
+
+    if (state.pending_space) {
+        out.chars[out.count] = U' ';
+        out.indices[out.count] = state.pending_space_orig_idx;
+        ++out.count;
+        state.pending_space = false;
+    }
+
+    out.chars[out.count] = norm_cp;
+    out.indices[out.count] = curr_u32_idx;
+    ++out.count;
+    state.emitted_any = true;
+    return out;
+}
+
 // Single-pass UTF-8 streaming normalizer with 1-codepoint lookahead to avoid
 // intermediate UTF-32 buffer allocations.
-template <typename EmitFn> void normalize_stream(const std::string_view utf8_text, EmitFn&& emit) {
+template <typename EmitFn>
+void normalize_stream(const std::string_view utf8_text, const EmitFn& emit) {
     if (utf8_text.empty()) {
         return;
     }
@@ -180,33 +243,13 @@ template <typename EmitFn> void normalize_stream(const std::string_view utf8_tex
 
     bool has_next = (pos < utf8_text.size());
     char32_t next_cp = has_next ? decode_next_utf8(utf8_text, pos) : 0;
-
-    bool emitted_any = false;
-    bool pending_space = false;
-    std::size_t pending_space_orig_idx = 0;
+    StreamState state;
 
     while (true) {
-        if (is_whitespace(curr_cp)) {
-            if (emitted_any && !pending_space) {
-                pending_space = true;
-                pending_space_orig_idx = curr_u32_idx;
-            }
-        } else {
-            const char32_t norm_cp = normalize_char(curr_cp);
-
-            // Drop word-final hard sign before flushing pending_space so an isolated 'ъ'
-            // between spaces never emits duplicate or trailing spaces.
-            const bool drop_hard_sign =
-                (norm_cp == kCyrillicHardSignLower) && (!has_next || !is_letter(next_cp));
-
-            if (!drop_hard_sign) {
-                if (pending_space) {
-                    emit(U' ', pending_space_orig_idx);
-                    pending_space = false;
-                }
-                emit(norm_cp, curr_u32_idx);
-                emitted_any = true;
-            }
+        const EmittedChars emitted =
+            step_normalizer(curr_cp, curr_u32_idx, has_next, next_cp, state);
+        for (std::size_t k = 0; k < emitted.count; ++k) {
+            emit(emitted.chars[k], emitted.indices[k]);
         }
 
         if (!has_next) {
@@ -220,6 +263,141 @@ template <typename EmitFn> void normalize_stream(const std::string_view utf8_tex
             next_cp = decode_next_utf8(utf8_text, pos);
         }
     }
+}
+
+[[nodiscard]] OffsetMatch make_offset_match(const NormalizedText& chunk_norm,
+                                            const std::size_t norm_start,
+                                            const std::size_t norm_end, const int32_t edit_distance,
+                                            const std::size_t quote_len,
+                                            const int32_t chunk_base_u32_offset) {
+    const int32_t orig_start = chunk_norm.norm_to_orig[norm_start];
+    const int32_t orig_end = chunk_norm.norm_to_orig[norm_end - 1] + 1;
+
+    if (chunk_base_u32_offset > std::numeric_limits<int32_t>::max() - orig_end) {
+        throw std::overflow_error("Offset addition exceeds int32_t capacity");
+    }
+
+    const double error_rate = static_cast<double>(edit_distance) / static_cast<double>(quote_len);
+    const double similarity = std::max(0.0, 1.0 - error_rate);
+
+    return OffsetMatch{
+        .char_start = orig_start + chunk_base_u32_offset,
+        .char_end = orig_end + chunk_base_u32_offset,
+        .edit_distance = edit_distance,
+        .similarity = similarity,
+    };
+}
+
+[[nodiscard]] ForwardPassResult sellers_forward_pass(const std::u32string_view chunk_text,
+                                                     const std::u32string_view quote_norm,
+                                                     std::vector<int32_t>& prev,
+                                                     std::vector<int32_t>& curr) {
+    const std::size_t m = quote_norm.size();
+    const std::size_t n = chunk_text.size();
+
+    prev.resize(m + 1);
+    curr.resize(m + 1);
+    std::iota(prev.begin(), prev.end(), 0);
+
+    ForwardPassResult result{.best_dist = static_cast<int32_t>(m) + 1, .best_end_norm = 0};
+
+    for (std::size_t j = 1; j <= n; ++j) {
+        curr[0] = 0;
+        const char32_t ch = chunk_text[j - 1];
+
+        for (std::size_t i = 1; i <= m; ++i) {
+            const int32_t sub_cost = prev[i - 1] + (quote_norm[i - 1] == ch ? 0 : 1);
+            const int32_t del_cost = curr[i - 1] + 1;
+            const int32_t ins_cost = prev[i] + 1;
+            curr[i] = std::min({sub_cost, del_cost, ins_cost});
+        }
+
+        if (curr[m] < result.best_dist) {
+            result.best_dist = curr[m];
+            result.best_end_norm = j;
+        }
+        std::swap(prev, curr);
+    }
+
+    return result;
+}
+
+[[nodiscard]] std::size_t sellers_reverse_pass(const std::u32string_view chunk_text,
+                                               const std::u32string_view quote_norm,
+                                               const std::size_t best_end_norm,
+                                               const int32_t best_dist, std::vector<int32_t>& prev,
+                                               std::vector<int32_t>& curr) {
+    const std::size_t m = quote_norm.size();
+    // Any alignment of length-m quote with `best_dist` edits spans at most m + best_dist chars
+    const std::size_t win_len = std::min(best_end_norm, m + static_cast<std::size_t>(best_dist));
+    std::iota(prev.begin(), prev.end(), 0);
+
+    int32_t rev_best_dist = static_cast<int32_t>(m) + 1;
+    std::size_t best_len = 0;
+
+    for (std::size_t k = 1; k <= win_len; ++k) {
+        curr[0] = static_cast<int32_t>(k);
+        const char32_t ch = chunk_text[best_end_norm - k];
+
+        for (std::size_t i = 1; i <= m; ++i) {
+            const int32_t sub_cost = prev[i - 1] + (quote_norm[m - i] == ch ? 0 : 1);
+            const int32_t del_cost = curr[i - 1] + 1;
+            const int32_t ins_cost = prev[i] + 1;
+            curr[i] = std::min({sub_cost, del_cost, ins_cost});
+        }
+
+        if (curr[m] < rev_best_dist) {
+            rev_best_dist = curr[m];
+            best_len = k;
+        }
+        std::swap(prev, curr);
+    }
+
+    return best_len;
+}
+
+[[nodiscard]] std::optional<OffsetMatch>
+find_quote_offset_precomputed(const NormalizedText& chunk_norm, const std::string_view quote_utf8,
+                              const int32_t chunk_base_u32_offset, const double max_error_ratio,
+                              std::vector<int32_t>& prev, std::vector<int32_t>& curr) {
+    if (chunk_norm.text.empty() || max_error_ratio < 0.0 || std::isnan(max_error_ratio)) {
+        return std::nullopt;
+    }
+
+    std::u32string quote_norm;
+    quote_norm.reserve(quote_utf8.size());
+    normalize_stream(quote_utf8,
+                     [&quote_norm](const char32_t cp, std::size_t) { quote_norm.push_back(cp); });
+
+    if (quote_norm.empty()) {
+        return std::nullopt;
+    }
+
+    const std::size_t m = quote_norm.size();
+    if (const std::size_t exact_pos = chunk_norm.text.find(quote_norm);
+        exact_pos != std::u32string::npos) {
+        return make_offset_match(chunk_norm, exact_pos, exact_pos + m, 0, m, chunk_base_u32_offset);
+    }
+
+    const auto max_edits =
+        static_cast<int32_t>(std::floor(max_error_ratio * static_cast<double>(m)));
+    if (max_edits <= 0) {
+        return std::nullopt;
+    }
+
+    const ForwardPassResult fwd = sellers_forward_pass(chunk_norm.text, quote_norm, prev, curr);
+    if (fwd.best_dist > max_edits || fwd.best_end_norm == 0) {
+        return std::nullopt;
+    }
+
+    const std::size_t best_len = sellers_reverse_pass(chunk_norm.text, quote_norm,
+                                                      fwd.best_end_norm, fwd.best_dist, prev, curr);
+    if (best_len == 0) {
+        return std::nullopt;
+    }
+
+    return make_offset_match(chunk_norm, fwd.best_end_norm - best_len, fwd.best_end_norm,
+                             fwd.best_dist, m, chunk_base_u32_offset);
 }
 
 } // namespace
@@ -270,6 +448,96 @@ std::string normalize_historical_ru(const std::string_view utf8_text) {
     normalize_stream(utf8_text, [&out](const char32_t cp, std::size_t) { append_utf8(out, cp); });
 
     return out;
+}
+
+std::string phonetic_code_ru(const std::string_view surname_utf8) {
+    std::string code;
+    code.reserve(surname_utf8.size());
+
+    normalize_stream(surname_utf8, [&code](const char32_t norm_cp, std::size_t) {
+        const char ch = map_to_phonetic_ascii(norm_cp);
+        if (ch != '\0' && (code.empty() || code.back() != ch)) {
+            code.push_back(ch);
+        }
+    });
+
+    return code;
+}
+
+std::optional<OffsetMatch> find_quote_offset(const std::string_view chunk_utf8,
+                                             const std::string_view quote_utf8,
+                                             const int32_t chunk_base_u32_offset,
+                                             const double max_error_ratio) {
+    if (chunk_base_u32_offset < 0) {
+        throw std::invalid_argument("chunk_base_u32_offset must be non-negative");
+    }
+
+    const NormalizedText chunk_norm = normalize_historical_ru_with_map(chunk_utf8);
+    std::vector<int32_t> prev;
+    std::vector<int32_t> curr;
+
+    return find_quote_offset_precomputed(chunk_norm, quote_utf8, chunk_base_u32_offset,
+                                         max_error_ratio, prev, curr);
+}
+
+std::vector<std::optional<OffsetMatch>> find_quote_offsets_batch(
+    const std::string_view chunk_utf8, const std::span<const std::string> quotes_utf8,
+    const int32_t chunk_base_u32_offset, const double max_error_ratio, const uint32_t num_threads) {
+    if (chunk_base_u32_offset < 0) {
+        throw std::invalid_argument("chunk_base_u32_offset must be non-negative");
+    }
+
+    std::vector<std::optional<OffsetMatch>> results(quotes_utf8.size());
+    if (quotes_utf8.empty()) {
+        return results;
+    }
+
+    const NormalizedText chunk_norm = normalize_historical_ru_with_map(chunk_utf8);
+    if (chunk_norm.text.empty() || max_error_ratio < 0.0 || std::isnan(max_error_ratio)) {
+        return results;
+    }
+
+    uint32_t worker_count = num_threads;
+    if (worker_count == 0) {
+        worker_count = std::thread::hardware_concurrency();
+        if (worker_count == 0) {
+            worker_count = 1;
+        }
+    }
+    worker_count = static_cast<uint32_t>(std::min<std::size_t>(worker_count, quotes_utf8.size()));
+
+    if (quotes_utf8.size() < kMinBatchParallelSize || worker_count <= 1) {
+        std::vector<int32_t> prev;
+        std::vector<int32_t> curr;
+        for (std::size_t i = 0; i < quotes_utf8.size(); ++i) {
+            results[i] = find_quote_offset_precomputed(
+                chunk_norm, quotes_utf8[i], chunk_base_u32_offset, max_error_ratio, prev, curr);
+        }
+        return results;
+    }
+
+    std::atomic<std::size_t> next_idx{0};
+    std::vector<std::jthread> workers;
+    workers.reserve(worker_count);
+
+    for (uint32_t t = 0; t < worker_count; ++t) {
+        workers.emplace_back([&chunk_norm, &quotes_utf8, &results, &next_idx, chunk_base_u32_offset,
+                              max_error_ratio]() {
+            std::vector<int32_t> prev;
+            std::vector<int32_t> curr;
+            while (true) {
+                const std::size_t idx = next_idx.fetch_add(1);
+                if (idx >= quotes_utf8.size()) {
+                    break;
+                }
+                results[idx] = find_quote_offset_precomputed(chunk_norm, quotes_utf8[idx],
+                                                             chunk_base_u32_offset, max_error_ratio,
+                                                             prev, curr);
+            }
+        });
+    }
+
+    return results;
 }
 
 } // namespace prosopo

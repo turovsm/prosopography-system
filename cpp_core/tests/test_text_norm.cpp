@@ -2,6 +2,8 @@
 
 #include <array>
 #include <gtest/gtest.h>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -179,6 +181,157 @@ TEST(TextNormTest, NormalizeHistoricalRu_Utf8MatchesWithMap) {
         const NormalizedText mapped = normalize_historical_ru_with_map(sample);
         EXPECT_EQ(normalize_historical_ru(sample), utf32_to_utf8(mapped.text));
     }
+}
+
+TEST(PhoneticCodeTest, PreReformAndOrthographicVariantsCollide) {
+    EXPECT_EQ(phonetic_code_ru("Ивановъ"), phonetic_code_ru("Івановъ"));
+    EXPECT_EQ(phonetic_code_ru("Ивановъ"), phonetic_code_ru("Иванов"));
+    EXPECT_EQ(phonetic_code_ru("Ивановъ"), phonetic_code_ru("Иваноффъ"));
+
+    EXPECT_EQ(phonetic_code_ru("Ѳедоровъ"), phonetic_code_ru("Фёдоров"));
+    EXPECT_EQ(phonetic_code_ru("Филипповъ"), phonetic_code_ru("Филипов"));
+    EXPECT_EQ(phonetic_code_ru("Шмидтъ"), phonetic_code_ru("Шмитъ"));
+    EXPECT_EQ(phonetic_code_ru("Горчаковъ"), phonetic_code_ru("Гарчаков"));
+    EXPECT_EQ(phonetic_code_ru("Бергъ"), phonetic_code_ru("Беркъ"));
+    EXPECT_EQ(phonetic_code_ru("Бѣляевъ"), phonetic_code_ru("Беляев"));
+    EXPECT_EQ(phonetic_code_ru("Caesar"), phonetic_code_ru("Kaesar"));
+}
+
+TEST(PhoneticCodeTest, DistinctSurnamesStayDistinct) {
+    EXPECT_NE(phonetic_code_ru("Иванов"), phonetic_code_ru("Петров"));
+    EXPECT_NE(phonetic_code_ru("Смирнов"), phonetic_code_ru("Шмидт"));
+    EXPECT_NE(phonetic_code_ru("Хомяков"), phonetic_code_ru("Комяков"));
+    EXPECT_NE(phonetic_code_ru("Цветаев"), phonetic_code_ru("Светаев"));
+}
+
+TEST(PhoneticCodeTest, EdgeCases) {
+    EXPECT_TRUE(phonetic_code_ru("").empty());
+    EXPECT_TRUE(phonetic_code_ru("   --- 1825!").empty());
+    EXPECT_TRUE(phonetic_code_ru("ъьЪЬ").empty());
+    EXPECT_EQ(phonetic_code_ru("  ИВАНОВЪ-ПЕТРОВЪ  "), phonetic_code_ru("Иванов Петров"));
+}
+
+TEST(SellersOffsetTest, ExactMatchAcrossPreReformOrthography) {
+    constexpr std::string_view chunk = "Ивановъ Петръ родился въ 1802 г. въ Москвѣ.";
+    constexpr std::string_view quote = "родился в 1802 г. в Москве";
+
+    const auto match = find_quote_offset(chunk, quote);
+    ASSERT_TRUE(match.has_value());
+    EXPECT_EQ(match->edit_distance, 0);
+    EXPECT_DOUBLE_EQ(match->similarity, 1.0);
+
+    const std::u32string u32_chunk = utf8_to_utf32(chunk);
+    const std::u32string extracted =
+        u32_chunk.substr(static_cast<std::size_t>(match->char_start),
+                         static_cast<std::size_t>(match->char_end - match->char_start));
+    EXPECT_EQ(extracted, U"родился въ 1802 г. въ Москвѣ");
+}
+
+TEST(SellersOffsetTest, FuzzyMatchWithPunctuationTyposAndInsertions) {
+    constexpr std::string_view chunk =
+        "Окончилъ Императорскій Московскій университетъ въ 1824 году, служилъ въ гвардіи.";
+    // Dropped word "Императорский" partial typo + missing comma
+    constexpr std::string_view quote = "окончил императорский московский уневерситет в 1824 г";
+
+    const auto match = find_quote_offset(chunk, quote, 0, 0.25);
+    ASSERT_TRUE(match.has_value());
+    EXPECT_GT(match->edit_distance, 0);
+    EXPECT_GE(match->similarity, 0.75);
+
+    const std::u32string u32_chunk = utf8_to_utf32(chunk);
+    const std::u32string extracted =
+        u32_chunk.substr(static_cast<std::size_t>(match->char_start),
+                         static_cast<std::size_t>(match->char_end - match->char_start));
+    EXPECT_EQ(extracted, U"Окончилъ Императорскій Московскій университетъ въ 1824 г");
+}
+
+TEST(SellersOffsetTest, AppliesChunkBaseOffsetAndUtf32Indexing) {
+    // 3-byte em-dash (U+2014) and 4-byte scroll (U+1F4DC) precede the match
+    constexpr std::string_view chunk = "— \xF0\x9F\x93\x9C Петръ Ивановъ";
+    constexpr std::string_view quote = "Петр Иванов";
+    constexpr int32_t base_offset = 1000;
+
+    const auto match = find_quote_offset(chunk, quote, base_offset);
+    ASSERT_TRUE(match.has_value());
+    EXPECT_EQ(match->edit_distance, 0);
+    // U+2014 (0), ' ' (1), U+1F4DC (2), ' ' (3), 'П' (4) .. 'в' (15), 'ъ' (16)
+    EXPECT_EQ(match->char_start, base_offset + 4);
+    EXPECT_EQ(match->char_end, base_offset + 16);
+}
+
+TEST(SellersOffsetTest, NegativeAndBoundaryCases) {
+    constexpr std::string_view chunk = "Служилъ въ Семеновскомъ полку съ 1818 года.";
+
+    // Absent quote
+    EXPECT_FALSE(find_quote_offset(chunk, "профессор казанского университета").has_value());
+
+    // Strict threshold rejects 1-character typo
+    EXPECT_FALSE(find_quote_offset(chunk, "служил в семенвском полку", 0, 0.0).has_value());
+
+    // Negative / NaN error ratio
+    EXPECT_FALSE(find_quote_offset(chunk, "Семеновском", 0, -0.1).has_value());
+    EXPECT_FALSE(
+        find_quote_offset(chunk, "Семеновском", 0, std::numeric_limits<double>::quiet_NaN())
+            .has_value());
+
+    // Empty / whitespace-only inputs
+    EXPECT_FALSE(find_quote_offset("", "тест").has_value());
+    EXPECT_FALSE(find_quote_offset(chunk, "").has_value());
+    EXPECT_FALSE(find_quote_offset(chunk, "   \t\n").has_value());
+
+    // Quote at exact start and exact end of chunk
+    const auto start_match = find_quote_offset("Начало текста и конец", "Начало");
+    ASSERT_TRUE(start_match.has_value());
+    EXPECT_EQ(start_match->char_start, 0);
+    EXPECT_EQ(start_match->char_end, 6);
+
+    const auto end_match = find_quote_offset("Начало текста и конец", "конец");
+    ASSERT_TRUE(end_match.has_value());
+    EXPECT_EQ(end_match->char_start, 16);
+    EXPECT_EQ(end_match->char_end, 21);
+
+    // Negative base offset throws
+    EXPECT_THROW((void)find_quote_offset(chunk, "полку", -1), std::invalid_argument);
+}
+
+TEST(SellersOffsetTest, BatchMatchesSingleThreadedAcrossThreads) {
+    constexpr std::string_view chunk =
+        "Трубецкой Сергѣй Петровичъ (1790—1860) — князь, полковникъ гвардіи, "
+        "участникъ Отечественной войны 1812 года и декабристскаго движенія.";
+    constexpr int32_t base_offset = 500;
+
+    const std::vector<std::string> quotes = {"Трубецкой Сергей Петрович",
+                                             "полковник гвардии",
+                                             "Отечественной войн 1812 года",
+                                             "несуществующая цитата в тексте",
+                                             "декабристского движения",
+                                             "1790—1860",
+                                             "князь, полковник",
+                                             ""};
+
+    const auto batch_1 = find_quote_offsets_batch(chunk, quotes, base_offset, 0.25, 1);
+    const auto batch_4 = find_quote_offsets_batch(chunk, quotes, base_offset, 0.25, 4);
+
+    ASSERT_EQ(batch_1.size(), quotes.size());
+    ASSERT_EQ(batch_4.size(), quotes.size());
+
+    for (std::size_t i = 0; i < quotes.size(); ++i) {
+        const auto single = find_quote_offset(chunk, quotes[i], base_offset, 0.25);
+        ASSERT_EQ(batch_1[i].has_value(), single.has_value());
+        ASSERT_EQ(batch_4[i].has_value(), single.has_value());
+
+        if (single.has_value()) {
+            EXPECT_EQ(batch_1[i]->char_start, single->char_start);
+            EXPECT_EQ(batch_1[i]->char_end, single->char_end);
+            EXPECT_EQ(batch_1[i]->edit_distance, single->edit_distance);
+            EXPECT_EQ(batch_4[i]->char_start, single->char_start);
+            EXPECT_EQ(batch_4[i]->char_end, single->char_end);
+            EXPECT_EQ(batch_4[i]->edit_distance, single->edit_distance);
+        }
+    }
+
+    EXPECT_TRUE(find_quote_offsets_batch(chunk, {}, base_offset).empty());
+    EXPECT_THROW((void)find_quote_offsets_batch(chunk, quotes, -5), std::invalid_argument);
 }
 
 } // namespace
