@@ -1,0 +1,14 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "nanobind>=2.2"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "prosopography-core"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["numpy>=2.0"]
+
+[tool.scikit-build]
+cmake.build-type = "Release"
+cmake.define.PROSOPO_BUILD_TESTS = "OFF"
+cmake.define.PROSOPO_BUILD_PYTHON = "ON"
