@@ -547,12 +547,12 @@ std::vector<std::optional<OffsetMatch>> find_quote_offsets_batch(
     }
 
     std::vector<std::optional<OffsetMatch>> results(quotes_utf8.size());
-    if (quotes_utf8.empty()) {
+    if (quotes_utf8.empty() || chunk_utf8.empty() || !is_valid_error_ratio(max_error_ratio)) {
         return results;
     }
 
     const NormalizedText chunk_norm = normalize_historical_ru_with_map(chunk_utf8);
-    if (chunk_norm.text.empty() || !is_valid_error_ratio(max_error_ratio)) {
+    if (chunk_norm.text.empty()) {
         return results;
     }
 
