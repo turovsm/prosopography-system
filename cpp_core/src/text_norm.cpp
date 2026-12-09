@@ -10,6 +10,7 @@
 #include <mutex>
 #include <numeric>
 #include <stdexcept>
+#include <stop_token>
 #include <thread>
 
 namespace prosopo {
@@ -26,12 +27,13 @@ constexpr std::array<char, 32> kCyrillicPhonetic = {
     'A', 'P', 'F',  'K', 'T',  'I', 'J', 'S', // а б в г д е ж з
     'I', 'I', 'K',  'L', 'M',  'N', 'A', 'P', // и й к л м н о п
     'R', 'S', 'T',  'U', 'F',  'H', 'C', 'C', // р с т у ф х ц ч
-    'J', 'J', '\0', 'I', '\0', 'I', 'U', 'I' // ш щ ъ ы ь э ю я
+    'J', 'J', '\0', 'I', '\0', 'I', 'U', 'I', // ш щ ъ ы ь э ю я
 };
 
-constexpr std::array<char, 26> kAsciiPhonetic = {'A', 'P', 'K', 'T', 'I', 'F', 'K', 'H', 'I',
-                                                 'J', 'K', 'L', 'M', 'N', 'A', 'P', 'K', 'R',
-                                                 'S', 'T', 'U', 'F', 'F', 'S', 'I', 'S'};
+constexpr std::array<char, 26> kAsciiPhonetic = {
+    'A', 'P', 'K', 'T', 'I', 'F', 'K', 'H', 'I', 'J', 'K', 'L', 'M',
+    'N', 'A', 'P', 'K', 'R', 'S', 'T', 'U', 'F', 'F', 'S', 'I', 'S',
+};
 
 struct StreamState {
     bool emitted_any = false;
@@ -140,7 +142,7 @@ struct ForwardPassResult {
             ++pos;
             return kReplacementChar;
         }
-        cp = (cp << 6) | std::to_integer<char32_t>(cont & std::byte{0x3F});
+        cp = (cp << 6U) | std::to_integer<char32_t>(cont & std::byte{0x3F});
     }
 
     if (cp < min_cp || cp > kMaxUnicodeCodepoint || is_surrogate(cp)) {
@@ -183,16 +185,16 @@ void append_utf8(std::string& out, char32_t cp) {
     if (cp <= 0x7FU) {
         out.push_back(static_cast<char>(cp));
     } else if (cp <= 0x7FFU) {
-        out.push_back(static_cast<char>(0xC0U | (cp >> 6)));
+        out.push_back(static_cast<char>(0xC0U | (cp >> 6U)));
         out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
     } else if (cp <= 0xFFFFU) {
-        out.push_back(static_cast<char>(0xE0U | (cp >> 12)));
-        out.push_back(static_cast<char>(0x80U | ((cp >> 6) & 0x3FU)));
+        out.push_back(static_cast<char>(0xE0U | (cp >> 12U)));
+        out.push_back(static_cast<char>(0x80U | ((cp >> 6U) & 0x3FU)));
         out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
     } else {
-        out.push_back(static_cast<char>(0xF0U | (cp >> 18)));
-        out.push_back(static_cast<char>(0x80U | ((cp >> 12) & 0x3FU)));
-        out.push_back(static_cast<char>(0x80U | ((cp >> 6) & 0x3FU)));
+        out.push_back(static_cast<char>(0xF0U | (cp >> 18U)));
+        out.push_back(static_cast<char>(0x80U | ((cp >> 12U) & 0x3FU)));
+        out.push_back(static_cast<char>(0x80U | ((cp >> 6U) & 0x3FU)));
         out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
     }
 }
@@ -430,10 +432,10 @@ struct BatchContext {
           chunk_base_u32_offset(base_offset), max_error_ratio(error_ratio) {}
 };
 
-void run_batch_worker(BatchContext& ctx) noexcept {
+void run_batch_worker(BatchContext& ctx, const std::stop_token& stop_token) noexcept {
     std::vector<int32_t> prev;
     std::vector<int32_t> curr;
-    while (!ctx.failed.load()) {
+    while (!stop_token.stop_requested() && !ctx.failed.load()) {
         const std::size_t idx = ctx.next_idx.fetch_add(1);
         if (idx >= ctx.quotes_utf8.size()) {
             break;
@@ -525,6 +527,10 @@ std::optional<OffsetMatch> find_quote_offset(const std::string_view chunk_utf8,
         throw std::invalid_argument("chunk_base_u32_offset must be non-negative");
     }
 
+    if (chunk_utf8.empty() || quote_utf8.empty() || !is_valid_error_ratio(max_error_ratio)) {
+        return std::nullopt;
+    }
+
     const NormalizedText chunk_norm = normalize_historical_ru_with_map(chunk_utf8);
     std::vector<int32_t> prev;
     std::vector<int32_t> curr;
@@ -574,8 +580,20 @@ std::vector<std::optional<OffsetMatch>> find_quote_offsets_batch(
         // Enclosing scope guarantees all jthreads join before inspecting exceptions or returning
         std::vector<std::jthread> workers;
         workers.reserve(worker_count);
-        for (uint32_t t = 0; t < worker_count; ++t) {
-            workers.emplace_back([&ctx]() { run_batch_worker(ctx); });
+        try {
+            for (uint32_t t = 0; t < worker_count; ++t) {
+                workers.emplace_back([&ctx](const std::stop_token& stop_token) {
+                    run_batch_worker(ctx, stop_token);
+                });
+            }
+        } catch (...) {
+            ctx.failed.store(true);
+            throw;
+        }
+
+        // Explicit join to prevent jthread from calling request_stop() on normal completion
+        for (auto& worker : workers) {
+            worker.join();
         }
     }
 
