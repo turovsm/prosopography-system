@@ -13,6 +13,7 @@ option(PROSOPO_ENABLE_SANITIZERS "Enable ASan and UBSan (GCC/Clang)" OFF)
 
 add_library(prosopography_core STATIC
         src/text_norm.cpp
+        src/entity_resolution.cpp
 )
 
 target_include_directories(prosopography_core
@@ -28,7 +29,9 @@ if(MSVC)
         list(APPEND PROSOPO_WARN_FLAGS /WX)
     endif()
 else()
-    set(PROSOPO_WARN_FLAGS -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion)
+    set(PROSOPO_WARN_FLAGS
+            -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wno-missing-field-initializers
+    )
     if(PROSOPO_WARNINGS_AS_ERRORS)
         list(APPEND PROSOPO_WARN_FLAGS -Werror)
     endif()
@@ -59,6 +62,7 @@ if(PROSOPO_BUILD_TESTS)
 
     add_executable(prosopography_tests
             tests/test_text_norm.cpp
+            tests/test_entity_resolution.cpp
     )
     target_compile_options(prosopography_tests PRIVATE ${PROSOPO_WARN_FLAGS})
     target_link_libraries(prosopography_tests PRIVATE
