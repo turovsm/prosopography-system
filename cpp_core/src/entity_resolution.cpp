@@ -10,6 +10,7 @@
 #include <exception>
 #include <mutex>
 #include <optional>
+#include <ranges>
 #include <stdexcept>
 #include <stop_token>
 #include <thread>
@@ -58,6 +59,16 @@ struct DateScoreResult {
     bool vetoed = false;
 };
 
+struct PhoneticBlock {
+    std::vector<std::size_t> new_indices;
+    std::vector<std::size_t> existing_indices;
+
+    [[nodiscard]] std::size_t pair_count() const noexcept {
+        const std::size_t n = new_indices.size();
+        return ((n * (n - 1U)) / 2U) + (n * existing_indices.size());
+    }
+};
+
 [[nodiscard]] constexpr bool is_unit_interval(const double v) noexcept {
     return std::isfinite(v) && v >= 0.0 && v <= 1.0;
 }
@@ -78,6 +89,18 @@ void validate_config(const ERConfig& config) {
         config.weight_date < 0.0 || config.weight_context < 0.0) {
         throw std::invalid_argument("ER weights must be finite with weight_name > 0");
     }
+}
+
+[[nodiscard]] ERConfig normalize_weights(const ERConfig& config) {
+    const double max_w = std::max({config.weight_name, config.weight_date, config.weight_context});
+    ERConfig scaled = config;
+    scaled.weight_name /= max_w;
+    scaled.weight_date /= max_w;
+    scaled.weight_context /= max_w;
+    if (scaled.weight_name <= 0.0) {
+        throw std::invalid_argument("weight_name underflows relative to other ER weights");
+    }
+    return scaled;
 }
 
 [[nodiscard]] YearInterval make_interval(const int16_t raw_min, const int16_t raw_max) noexcept {
@@ -209,7 +232,7 @@ void validate_config(const ERConfig& config) {
         const double given_score = score_optional_token(a.given_name, b.given_name, given_initial);
         weighted_sum += kGivenNameWeight * given_score;
         active_weight += kGivenNameWeight;
-        used_initial = used_initial || given_initial;
+        used_initial = given_initial;
         full_given_compared = !given_initial;
     }
 
@@ -365,13 +388,19 @@ void validate_config(const ERConfig& config) {
     };
 }
 
-void process_block(const std::span<const PreparedRecord> prepared,
-                   const std::span<const std::size_t> block, const ERConfig& config,
-                   std::vector<ERMatch>& out) {
-    for (std::size_t i = 0; i < block.size(); ++i) {
-        const PreparedRecord& rec_a = prepared[block[i]];
-        for (std::size_t j = i + 1; j < block.size(); ++j) {
-            if (auto match = evaluate_pair(rec_a, prepared[block[j]], config); match.has_value()) {
+void process_block(const std::span<const PreparedRecord> prepared, const PhoneticBlock& block,
+                   const ERConfig& config, std::vector<ERMatch>& out) {
+    for (std::size_t i = 0; i < block.new_indices.size(); ++i) {
+        const PreparedRecord& rec_a = prepared[block.new_indices[i]];
+        for (std::size_t j = i + 1; j < block.new_indices.size(); ++j) {
+            if (auto match = evaluate_pair(rec_a, prepared[block.new_indices[j]], config);
+                match.has_value()) {
+                out.push_back(*match);
+            }
+        }
+        for (const std::size_t existing_idx : block.existing_indices) {
+            if (auto match = evaluate_pair(rec_a, prepared[existing_idx], config);
+                match.has_value()) {
                 out.push_back(*match);
             }
         }
@@ -380,7 +409,7 @@ void process_block(const std::span<const PreparedRecord> prepared,
 
 struct ERWorkerContext {
     std::span<const PreparedRecord> prepared;
-    std::span<const std::vector<std::size_t>> blocks;
+    std::span<const PhoneticBlock> blocks;
     const ERConfig& config;
     std::vector<std::vector<ERMatch>>& thread_outputs;
     std::atomic<std::size_t> next_block{0};
@@ -389,8 +418,7 @@ struct ERWorkerContext {
     std::exception_ptr first_exception;
 
     ERWorkerContext(const std::span<const PreparedRecord> prepared_ref,
-                    const std::span<const std::vector<std::size_t>> blocks_ref,
-                    const ERConfig& config_ref,
+                    const std::span<const PhoneticBlock> blocks_ref, const ERConfig& config_ref,
                     std::vector<std::vector<ERMatch>>& outputs_ref) noexcept
         : prepared(prepared_ref), blocks(blocks_ref), config(config_ref),
           thread_outputs(outputs_ref) {}
@@ -484,6 +512,7 @@ double score_person_names(const EntityRecord& a, const EntityRecord& b,
 std::vector<ERMatch> run_entity_resolution(const std::span<const EntityRecord> records,
                                            const ERConfig& config) {
     validate_config(config);
+    const ERConfig effective_config = normalize_weights(config);
 
     if (records.size() < 2U) {
         return {};
@@ -491,21 +520,27 @@ std::vector<ERMatch> run_entity_resolution(const std::span<const EntityRecord> r
 
     std::vector<PreparedRecord> prepared;
     prepared.reserve(records.size());
-    std::unordered_map<std::string, std::vector<std::size_t>> block_map;
+    std::unordered_map<std::string, PhoneticBlock> block_map;
     block_map.reserve(records.size());
 
     for (std::size_t i = 0; i < records.size(); ++i) {
         prepared.push_back(prepare_record(records[i]));
         if (!prepared.back().surname_phonetic.empty()) {
-            block_map[prepared.back().surname_phonetic].push_back(i);
+            PhoneticBlock& block = block_map[prepared.back().surname_phonetic];
+            if (prepared.back().is_new) {
+                block.new_indices.push_back(i);
+            } else {
+                block.existing_indices.push_back(i);
+            }
         }
     }
 
-    std::vector<std::vector<std::size_t>> blocks;
+    std::vector<PhoneticBlock> blocks;
     blocks.reserve(block_map.size());
-    for (auto& [key, indices] : block_map) {
-        if (indices.size() >= 2U) {
-            blocks.push_back(std::move(indices));
+    for (auto& block : std::views::values(block_map)) {
+        if (!block.new_indices.empty() &&
+            (block.new_indices.size() + block.existing_indices.size() >= 2U)) {
+            blocks.push_back(std::move(block));
         }
     }
 
@@ -513,11 +548,12 @@ std::vector<ERMatch> run_entity_resolution(const std::span<const EntityRecord> r
         return {};
     }
 
-    // LPT scheduling: process largest phonetic blocks first to avoid straggler threads.
-    std::ranges::sort(blocks,
-                      [](const auto& lhs, const auto& rhs) { return lhs.size() > rhs.size(); });
+    // LPT scheduling: process blocks with the largest pair workload first.
+    std::ranges::sort(blocks, [](const PhoneticBlock& lhs, const PhoneticBlock& rhs) {
+        return lhs.pair_count() > rhs.pair_count();
+    });
 
-    uint32_t worker_count = config.num_threads;
+    uint32_t worker_count = effective_config.num_threads;
     if (worker_count == 0U) {
         worker_count = std::thread::hardware_concurrency();
         if (worker_count == 0U) {
@@ -529,14 +565,14 @@ std::vector<ERMatch> run_entity_resolution(const std::span<const EntityRecord> r
     std::vector<ERMatch> matches;
     if (blocks.size() < kMinParallelBlocks || worker_count <= 1U) {
         for (const auto& block : blocks) {
-            process_block(prepared, block, config, matches);
+            process_block(prepared, block, effective_config, matches);
         }
         sort_matches_deterministically(matches);
         return matches;
     }
 
     std::vector<std::vector<ERMatch>> thread_outputs(worker_count);
-    ERWorkerContext ctx(prepared, blocks, config, thread_outputs);
+    ERWorkerContext ctx(prepared, blocks, effective_config, thread_outputs);
     {
         std::vector<std::jthread> workers;
         workers.reserve(worker_count);

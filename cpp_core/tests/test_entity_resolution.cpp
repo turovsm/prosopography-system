@@ -168,19 +168,19 @@ TEST(EntityResolutionTest, MultithreadedMatchesSingleThreadedDeterministically) 
     std::vector<EntityRecord> records;
     const std::vector<std::string> surnames = {"Иванов",   "Петров", "Сидоров",
                                                "Кузнецов", "Орлов",  "Волков"};
-    uint64_t next_id = 1;
-    for (const auto& sur : surnames) {
+    for (std::size_t i = 0; i < surnames.size(); ++i) {
+        const auto base_id = static_cast<uint64_t>((2U * i) + 1U);
         records.push_back(EntityRecord{
-            .entity_id = next_id++,
-            .surname = sur + "ъ",
+            .entity_id = base_id,
+            .surname = surnames[i] + "ъ",
             .given_name = "Александръ",
             .birth_min = 1800,
             .birth_max = 1802,
             .context_hashes = {10ULL, 20ULL},
         });
         records.push_back(EntityRecord{
-            .entity_id = next_id++,
-            .surname = sur,
+            .entity_id = base_id + 1U,
+            .surname = surnames[i],
             .given_name = "Александр",
             .birth_min = 1801,
             .birth_max = 1801,
@@ -224,6 +224,36 @@ TEST(EntityResolutionTest, EmptyAndInvalidConfigEdgeCases) {
     ERConfig bad_window;
     bad_window.chrono_window_years = -1;
     EXPECT_THROW((void)run_entity_resolution({}, bad_window), std::invalid_argument);
+}
+
+TEST(EntityResolutionTest, ExtremeWeightsScaleWithoutOverflowAndRejectUnderflow) {
+    const std::vector<EntityRecord> records = {
+        EntityRecord{.entity_id = 1,
+                     .surname = "Иванов",
+                     .given_name = "Петр",
+                     .birth_min = 1800,
+                     .birth_max = 1800},
+        EntityRecord{.entity_id = 2,
+                     .surname = "Иванов",
+                     .given_name = "Петр",
+                     .birth_min = 1800,
+                     .birth_max = 1800},
+    };
+
+    ERConfig extreme_cfg;
+    extreme_cfg.weight_name = std::numeric_limits<double>::max();
+    extreme_cfg.weight_date = std::numeric_limits<double>::max();
+    extreme_cfg.weight_context = 0.0;
+
+    const auto matches = run_entity_resolution(records, extreme_cfg);
+    ASSERT_EQ(matches.size(), 1U);
+    EXPECT_DOUBLE_EQ(matches[0].total_score, 1.0);
+    EXPECT_EQ(matches[0].decision, MatchDecision::AutoMerge);
+
+    ERConfig underflow_cfg;
+    underflow_cfg.weight_name = std::numeric_limits<double>::min();
+    underflow_cfg.weight_date = std::numeric_limits<double>::max();
+    EXPECT_THROW((void)run_entity_resolution(records, underflow_cfg), std::invalid_argument);
 }
 
 } // namespace
