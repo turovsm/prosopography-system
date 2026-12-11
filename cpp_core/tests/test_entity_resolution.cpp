@@ -226,8 +226,9 @@ TEST(EntityResolutionTest, EmptyAndInvalidConfigEdgeCases) {
     EXPECT_THROW((void)run_entity_resolution({}, bad_window), std::invalid_argument);
 }
 
-TEST(EntityResolutionTest, ExtremeWeightsScaleWithoutOverflowAndRejectUnderflow) {
-    const std::vector<EntityRecord> records = {
+TEST(EntityResolutionTest, ExtremeWeightsPreservePerPairScoresWithoutOverflowOrSubnormalBias) {
+    // Active weights both at DBL_MAX must not overflow to NaN
+    const std::vector<EntityRecord> same_records = {
         EntityRecord{.entity_id = 1,
                      .surname = "Иванов",
                      .given_name = "Петр",
@@ -245,15 +246,26 @@ TEST(EntityResolutionTest, ExtremeWeightsScaleWithoutOverflowAndRejectUnderflow)
     extreme_cfg.weight_date = std::numeric_limits<double>::max();
     extreme_cfg.weight_context = 0.0;
 
-    const auto matches = run_entity_resolution(records, extreme_cfg);
-    ASSERT_EQ(matches.size(), 1U);
-    EXPECT_DOUBLE_EQ(matches[0].total_score, 1.0);
-    EXPECT_EQ(matches[0].decision, MatchDecision::AutoMerge);
+    const auto same_matches = run_entity_resolution(same_records, extreme_cfg);
+    ASSERT_EQ(same_matches.size(), 1U);
+    EXPECT_DOUBLE_EQ(same_matches[0].total_score, 1.0);
+    EXPECT_EQ(same_matches[0].decision, MatchDecision::AutoMerge);
 
-    ERConfig underflow_cfg;
-    underflow_cfg.weight_name = std::numeric_limits<double>::min();
-    underflow_cfg.weight_date = std::numeric_limits<double>::max();
-    EXPECT_THROW((void)run_entity_resolution(records, underflow_cfg), std::invalid_argument);
+    // Inactive DBL_MAX date weight must not collapse name_score (0.8546875) to 1.0 via subnormals
+    const std::vector<EntityRecord> name_only_records = {
+        EntityRecord{.entity_id = 1, .surname = "Иванов", .given_name = "Петр"},
+        EntityRecord{.entity_id = 2, .surname = "Иванов", .given_name = "Павел"},
+    };
+
+    ERConfig skewed_cfg;
+    skewed_cfg.weight_name = 1e-15;
+    skewed_cfg.weight_date = std::numeric_limits<double>::max();
+    skewed_cfg.weight_context = 0.0;
+
+    const auto skewed_matches = run_entity_resolution(name_only_records, skewed_cfg);
+    ASSERT_EQ(skewed_matches.size(), 1U);
+    EXPECT_NEAR(skewed_matches[0].total_score, 0.8546875, 1e-9);
+    EXPECT_EQ(skewed_matches[0].decision, MatchDecision::HitlReview);
 }
 
 } // namespace

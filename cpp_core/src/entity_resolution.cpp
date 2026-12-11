@@ -91,18 +91,6 @@ void validate_config(const ERConfig& config) {
     }
 }
 
-[[nodiscard]] ERConfig normalize_weights(const ERConfig& config) {
-    const double max_w = std::max({config.weight_name, config.weight_date, config.weight_context});
-    ERConfig scaled = config;
-    scaled.weight_name /= max_w;
-    scaled.weight_date /= max_w;
-    scaled.weight_context /= max_w;
-    if (scaled.weight_name <= 0.0) {
-        throw std::invalid_argument("weight_name underflows relative to other ER weights");
-    }
-    return scaled;
-}
-
 [[nodiscard]] YearInterval make_interval(const int16_t raw_min, const int16_t raw_max) noexcept {
     const bool has_min = raw_min != kYearUnknown;
     const bool has_max = raw_max != kYearUnknown;
@@ -332,6 +320,38 @@ void validate_config(const ERConfig& config) {
     return static_cast<double>(intersection) / static_cast<double>(union_size);
 }
 
+[[nodiscard]] double compute_total_score(const double name_score, const double date_score,
+                                         const double ctx_score, const ERConfig& config) noexcept {
+    const bool use_date = (date_score >= 0.0) && (config.weight_date > 0.0);
+    const bool use_ctx = (ctx_score >= 0.0) && (config.weight_context > 0.0);
+
+    if (!use_date && !use_ctx) {
+        return name_score;
+    }
+
+    double max_w = config.weight_name;
+    if (use_date) {
+        max_w = std::max(max_w, config.weight_date);
+    }
+    if (use_ctx) {
+        max_w = std::max(max_w, config.weight_context);
+    }
+
+    const double w_name = config.weight_name / max_w;
+    const double w_date = use_date ? (config.weight_date / max_w) : 0.0;
+    const double w_ctx = use_ctx ? (config.weight_context / max_w) : 0.0;
+
+    double weighted_sum = w_name * name_score;
+    if (use_date) {
+        weighted_sum += w_date * date_score;
+    }
+    if (use_ctx) {
+        weighted_sum += w_ctx * ctx_score;
+    }
+
+    return weighted_sum / (w_name + w_date + w_ctx);
+}
+
 [[nodiscard]] std::optional<ERMatch> evaluate_pair(const PreparedRecord& a, const PreparedRecord& b,
                                                    const ERConfig& config) {
     if ((!a.is_new && !b.is_new) || a.entity_id == b.entity_id) {
@@ -353,20 +373,8 @@ void validate_config(const ERConfig& config) {
     }
 
     const double ctx_score = jaccard_sorted(a.context_hashes, b.context_hashes);
-
-    double weighted_sum = config.weight_name * name_res.score;
-    double active_weight = config.weight_name;
-
-    if (date_res.score >= 0.0 && config.weight_date > 0.0) {
-        weighted_sum += config.weight_date * date_res.score;
-        active_weight += config.weight_date;
-    }
-    if (ctx_score >= 0.0 && config.weight_context > 0.0) {
-        weighted_sum += config.weight_context * ctx_score;
-        active_weight += config.weight_context;
-    }
-
-    const double total_score = weighted_sum / active_weight;
+    const double total_score =
+        compute_total_score(name_res.score, date_res.score, ctx_score, config);
     if (total_score < config.hitl_threshold) {
         return std::nullopt;
     }
@@ -512,7 +520,6 @@ double score_person_names(const EntityRecord& a, const EntityRecord& b,
 std::vector<ERMatch> run_entity_resolution(const std::span<const EntityRecord> records,
                                            const ERConfig& config) {
     validate_config(config);
-    const ERConfig effective_config = normalize_weights(config);
 
     if (records.size() < 2U) {
         return {};
@@ -553,7 +560,7 @@ std::vector<ERMatch> run_entity_resolution(const std::span<const EntityRecord> r
         return lhs.pair_count() > rhs.pair_count();
     });
 
-    uint32_t worker_count = effective_config.num_threads;
+    uint32_t worker_count = config.num_threads;
     if (worker_count == 0U) {
         worker_count = std::thread::hardware_concurrency();
         if (worker_count == 0U) {
@@ -565,14 +572,14 @@ std::vector<ERMatch> run_entity_resolution(const std::span<const EntityRecord> r
     std::vector<ERMatch> matches;
     if (blocks.size() < kMinParallelBlocks || worker_count <= 1U) {
         for (const auto& block : blocks) {
-            process_block(prepared, block, effective_config, matches);
+            process_block(prepared, block, config, matches);
         }
         sort_matches_deterministically(matches);
         return matches;
     }
 
     std::vector<std::vector<ERMatch>> thread_outputs(worker_count);
-    ERWorkerContext ctx(prepared, blocks, effective_config, thread_outputs);
+    ERWorkerContext ctx(prepared, blocks, config, thread_outputs);
     {
         std::vector<std::jthread> workers;
         workers.reserve(worker_count);
