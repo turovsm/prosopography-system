@@ -25,6 +25,7 @@ constexpr double kInitialMatchScore = 0.95;
 constexpr double kSurnameWeight = 0.55;
 constexpr double kGivenNameWeight = 0.25;
 constexpr double kPatronymicWeight = 0.20;
+constexpr double kMinRelativeNameWeight = 1e-9;
 constexpr int32_t kDateDecayYears = 5;
 constexpr int32_t kDateVetoYears = 10;
 constexpr double kAutoMergeDateGuard = 0.80;
@@ -88,6 +89,11 @@ void validate_config(const ERConfig& config) {
         !std::isfinite(config.weight_context) || config.weight_name <= 0.0 ||
         config.weight_date < 0.0 || config.weight_context < 0.0) {
         throw std::invalid_argument("ER weights must be finite with weight_name > 0");
+    }
+    if (const double max_w =
+            std::max({config.weight_name, config.weight_date, config.weight_context});
+        (config.weight_name / max_w) < kMinRelativeNameWeight) {
+        throw std::invalid_argument("weight_name is too small relative to other ER weights");
     }
 }
 
