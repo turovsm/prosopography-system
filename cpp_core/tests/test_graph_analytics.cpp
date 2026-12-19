@@ -196,5 +196,75 @@ TEST(GraphAnalyticsTest, EmptyGraphAndCombinedAnalyticsEntryPoint) {
     EXPECT_EQ(full.community_ids.size(), 3U);
 }
 
+TEST(GraphAnalyticsTest, RejectsMalformedManualCsrGraphs) {
+    // Out-of-bounds col_idx
+    const CSRGraph oob_col{
+        .index_to_id = {1, 2, 3},
+        .row_ptr = {0, 1, 2, 2},
+        .col_idx = {3, 0},
+        .weights = {1.0, 1.0},
+        .total_weight = 1.0,
+    };
+    EXPECT_THROW((void)compute_pagerank(oob_col), std::invalid_argument);
+    EXPECT_THROW((void)compute_betweenness_centrality(oob_col), std::invalid_argument);
+    EXPECT_THROW((void)detect_communities_louvain(oob_col), std::invalid_argument);
+
+    // Non-monotonic row_ptr
+    const CSRGraph bad_row_ptr{
+        .index_to_id = {1, 2, 3},
+        .row_ptr = {0, 5, 2, 2},
+        .col_idx = {1, 0},
+        .weights = {1.0, 1.0},
+        .total_weight = 1.0,
+    };
+    EXPECT_THROW((void)compute_pagerank(bad_row_ptr), std::invalid_argument);
+
+    // Non-zero row_ptr.front()
+    const CSRGraph bad_front{
+        .index_to_id = {1, 2},
+        .row_ptr = {1, 1, 2},
+        .col_idx = {1, 0},
+        .weights = {1.0, 1.0},
+        .total_weight = 1.0,
+    };
+    EXPECT_THROW((void)compute_betweenness_centrality(bad_front), std::invalid_argument);
+}
+
+TEST(GraphAnalyticsTest, OrderIndependentDuplicateSumsAndExtremeWeights) {
+    // Duplicate weights summed in canonical order regardless of input order
+    const CSRGraph order_a = build_csr_graph(std::vector<WeightedEdge>{
+        {.u = 1, .v = 2, .weight = 1e16},
+        {.u = 1, .v = 2, .weight = 1.0},
+        {.u = 1, .v = 2, .weight = 1.0},
+    });
+    const CSRGraph order_b = build_csr_graph(std::vector<WeightedEdge>{
+        {.u = 1, .v = 2, .weight = 1.0},
+        {.u = 1, .v = 2, .weight = 1.0},
+        {.u = 1, .v = 2, .weight = 1e16},
+    });
+    EXPECT_DOUBLE_EQ(order_a.total_weight, order_b.total_weight);
+    EXPECT_DOUBLE_EQ(order_a.total_weight, 1e16 + 2.0);
+
+    // Extreme tiny weight (1e-310): PageRank stays finite and conserves mass
+    const CSRGraph tiny = build_csr_graph(std::vector<WeightedEdge>{
+        {.u = 1, .v = 2, .weight = 1e-310},
+    });
+    const auto tiny_pr = compute_pagerank(tiny);
+    ASSERT_EQ(tiny_pr.size(), 2U);
+    EXPECT_NEAR(tiny_pr[0], 0.5, 1e-6);
+    EXPECT_NEAR(tiny_pr[1], 0.5, 1e-6);
+
+    // Extreme huge weights (1e200 and 1e308): Louvain scales without overflow and merges the pair
+    for (const double huge_w : {1e200, 1e308}) {
+        const CSRGraph huge = build_csr_graph(std::vector<WeightedEdge>{
+            {.u = 1, .v = 2, .weight = huge_w},
+        });
+        const LouvainResult res = detect_communities_louvain(huge);
+        EXPECT_EQ(res.num_communities, 1U);
+        EXPECT_EQ(res.community_ids[0], res.community_ids[1]);
+        EXPECT_NEAR(res.modularity, 0.0, 1e-12);
+    }
+}
+
 } // namespace
 } // namespace prosopo

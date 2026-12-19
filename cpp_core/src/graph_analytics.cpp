@@ -70,8 +70,24 @@ void validate_csr_structure(const CSRGraph& graph) {
     if (graph.col_idx.size() != graph.weights.size()) {
         throw std::invalid_argument("CSRGraph col_idx and weights sizes must match");
     }
+    if (graph.row_ptr.front() != 0U) {
+        throw std::invalid_argument("CSRGraph row_ptr.front() must be zero");
+    }
     if (graph.row_ptr.back() != graph.col_idx.size()) {
         throw std::invalid_argument("CSRGraph row_ptr.back() must equal col_idx.size()");
+    }
+    for (std::size_t u = 0; u < n; ++u) {
+        if (graph.row_ptr[u] > graph.row_ptr[u + 1U]) {
+            throw std::invalid_argument("CSRGraph row_ptr must be non-decreasing");
+        }
+    }
+    for (const uint32_t v : graph.col_idx) {
+        if (v >= n) {
+            throw std::invalid_argument("CSRGraph col_idx must be below node_count");
+        }
+    }
+    for (const double w : graph.weights) {
+        validate_positive_finite(w, "CSRGraph weights must be finite and positive");
     }
 }
 
@@ -124,15 +140,77 @@ collect_sorted_node_ids(const std::span<const WeightedEdge> direct_edges,
     return ids;
 }
 
-[[nodiscard]] std::size_t count_unique_members(const std::span<const MemberEntry> members) {
-    std::vector<uint32_t> nodes;
-    nodes.reserve(members.size());
-    for (const auto& m : members) {
-        nodes.push_back(m.node_idx);
+[[nodiscard]] std::size_t count_unique_sorted_members(const std::span<const MemberEntry> members) {
+    if (members.empty()) {
+        return 0U;
     }
-    std::ranges::sort(nodes);
-    const auto [first, last] = std::ranges::unique(nodes);
-    return static_cast<std::size_t>(first - nodes.begin());
+    std::size_t count = 1U;
+    for (std::size_t i = 1; i < members.size(); ++i) {
+        if (members[i].node_idx != members[i - 1U].node_idx) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+void project_single_institution(std::vector<MemberEntry>& members, const GraphBuildConfig& config,
+                                std::vector<RawArc>& arcs) {
+    std::ranges::sort(members, [](const MemberEntry& a, const MemberEntry& b) {
+        if (a.node_idx != b.node_idx) {
+            return a.node_idx < b.node_idx;
+        }
+        if (a.span.start != b.span.start) {
+            return a.span.start < b.span.start;
+        }
+        if (a.span.end != b.span.end) {
+            return a.span.end < b.span.end;
+        }
+        return a.weight < b.weight;
+    });
+
+    const std::size_t unique_count = count_unique_sorted_members(members);
+    if (unique_count < 2U ||
+        (config.max_institution_members > 0U && unique_count > config.max_institution_members)) {
+        return;
+    }
+
+    const auto tol = static_cast<int32_t>(config.overlap_tolerance_years);
+    const double size_scale =
+        config.normalize_projection_by_size ? (1.0 / static_cast<double>(unique_count - 1U)) : 1.0;
+
+    std::unordered_map<uint64_t, double> pair_weights;
+    for (std::size_t i = 0; i < members.size(); ++i) {
+        for (std::size_t j = i + 1U; j < members.size(); ++j) {
+            if (members[i].node_idx == members[j].node_idx ||
+                !spans_overlap(members[i].span, members[j].span, tol)) {
+                continue;
+            }
+            const double w = config.projection_weight *
+                             std::min(members[i].weight, members[j].weight) * size_scale;
+            if (!std::isfinite(w)) {
+                throw std::overflow_error("Projection edge weight overflowed double");
+            }
+            if (w <= 0.0) {
+                continue;
+            }
+            // members is sorted by node_idx, so members[i].node_idx < members[j].node_idx
+            const uint64_t key = (static_cast<uint64_t>(members[i].node_idx) << 32U) |
+                                 static_cast<uint64_t>(members[j].node_idx);
+            double& acc = pair_weights[key];
+            acc += w;
+            if (!std::isfinite(acc)) {
+                throw std::overflow_error("Aggregated projection weight overflowed double");
+            }
+        }
+    }
+
+    for (const auto& [key, weight] : pair_weights) {
+        arcs.push_back(RawArc{
+            .u = static_cast<uint32_t>(key >> 32U),
+            .v = static_cast<uint32_t>(key & 0xFFFFFFFFULL),
+            .weight = weight,
+        });
+    }
 }
 
 void append_institution_projections(const std::span<const AffiliationRecord> affiliations,
@@ -152,35 +230,8 @@ void append_institution_projections(const std::span<const AffiliationRecord> aff
         });
     }
 
-    const auto tol = static_cast<int32_t>(config.overlap_tolerance_years);
-    for (const auto& members : std::views::values(by_institution)) {
-        const std::size_t unique_count = count_unique_members(members);
-        if (unique_count < 2U || (config.max_institution_members > 0U &&
-                                  unique_count > config.max_institution_members)) {
-            continue;
-        }
-
-        const double size_scale = config.normalize_projection_by_size
-                                      ? (1.0 / static_cast<double>(unique_count - 1U))
-                                      : 1.0;
-
-        for (std::size_t i = 0; i < members.size(); ++i) {
-            for (std::size_t j = i + 1U; j < members.size(); ++j) {
-                if (members[i].node_idx == members[j].node_idx ||
-                    !spans_overlap(members[i].span, members[j].span, tol)) {
-                    continue;
-                }
-                const double w = config.projection_weight *
-                                 std::min(members[i].weight, members[j].weight) * size_scale;
-                if (w > 0.0) {
-                    arcs.push_back(RawArc{
-                        .u = std::min(members[i].node_idx, members[j].node_idx),
-                        .v = std::max(members[i].node_idx, members[j].node_idx),
-                        .weight = w,
-                    });
-                }
-            }
-        }
+    for (auto& members : std::views::values(by_institution)) {
+        project_single_institution(members, config, arcs);
     }
 }
 
@@ -190,7 +241,13 @@ void append_institution_projections(const std::span<const AffiliationRecord> aff
     }
 
     std::ranges::sort(arcs, [](const RawArc& a, const RawArc& b) {
-        return (a.u != b.u) ? (a.u < b.u) : (a.v < b.v);
+        if (a.u != b.u) {
+            return a.u < b.u;
+        }
+        if (a.v != b.v) {
+            return a.v < b.v;
+        }
+        return a.weight < b.weight;
     });
 
     std::vector<RawArc> merged;
@@ -352,9 +409,16 @@ void run_brandes_worker(BrandesWorkerContext& ctx, const std::size_t worker_id,
     level.n = graph.node_count();
     level.row_ptr = graph.row_ptr;
     level.col_idx = graph.col_idx;
-    level.weights = graph.weights;
+    level.weights.resize(graph.weights.size());
     level.self_loops.assign(level.n, 0.0);
     level.degree.assign(level.n, 0.0);
+
+    // Uniformly scale weights by 1/max_w to keep degrees and two_m well-conditioned
+    // across extreme finite weights (e.g., 1e-310 or 1e308). Modularity is invariant.
+    const double max_w = graph.weights.empty() ? 1.0 : *std::ranges::max_element(graph.weights);
+    for (std::size_t e = 0; e < graph.weights.size(); ++e) {
+        level.weights[e] = graph.weights[e] / max_w;
+    }
 
     for (uint32_t u = 0; u < level.n; ++u) {
         double deg = 0.0;
@@ -586,13 +650,29 @@ std::vector<double> compute_pagerank(const CSRGraph& graph, const PageRankConfig
         return {};
     }
 
-    std::vector<double> out_weight(n, 0.0);
+    // Precompute row-normalized transition probabilities using per-row max scaling
+    // so both subnormal (1e-310) and near-DBL_MAX (1e308) weights stay finite and exact.
+    std::vector<double> transition_probs(graph.weights.size(), 0.0);
+    std::vector<uint8_t> is_dangling(n, 0U);
     for (uint32_t u = 0; u < n; ++u) {
-        double sum = 0.0;
-        for (uint32_t e = graph.row_ptr[u]; e < graph.row_ptr[u + 1U]; ++e) {
-            sum += graph.weights[e];
+        const uint32_t start = graph.row_ptr[u];
+        const uint32_t end = graph.row_ptr[u + 1U];
+        if (start == end) {
+            is_dangling[u] = 1U;
+            continue;
         }
-        out_weight[u] = sum;
+        double row_max = 0.0;
+        for (uint32_t e = start; e < end; ++e) {
+            row_max = std::max(row_max, graph.weights[e]);
+        }
+        double scaled_sum = 0.0;
+        for (uint32_t e = start; e < end; ++e) {
+            transition_probs[e] = graph.weights[e] / row_max;
+            scaled_sum += transition_probs[e];
+        }
+        for (uint32_t e = start; e < end; ++e) {
+            transition_probs[e] /= scaled_sum;
+        }
     }
 
     const auto n_double = static_cast<double>(n);
@@ -602,7 +682,7 @@ std::vector<double> compute_pagerank(const CSRGraph& graph, const PageRankConfig
     for (uint32_t iter = 0; iter < config.max_iterations; ++iter) {
         double dangling_sum = 0.0;
         for (uint32_t u = 0; u < n; ++u) {
-            if (out_weight[u] <= 0.0) {
+            if (is_dangling[u] != 0U) {
                 dangling_sum += rank[u];
             }
         }
@@ -611,12 +691,12 @@ std::vector<double> compute_pagerank(const CSRGraph& graph, const PageRankConfig
         std::ranges::fill(next_rank, base);
 
         for (uint32_t u = 0; u < n; ++u) {
-            if (out_weight[u] <= 0.0) {
+            if (is_dangling[u] != 0U) {
                 continue;
             }
-            const double contrib = config.damping * (rank[u] / out_weight[u]);
+            const double scaled_rank = config.damping * rank[u];
             for (uint32_t e = graph.row_ptr[u]; e < graph.row_ptr[u + 1U]; ++e) {
-                next_rank[graph.col_idx[e]] += contrib * graph.weights[e];
+                next_rank[graph.col_idx[e]] += scaled_rank * transition_probs[e];
             }
         }
 
@@ -721,7 +801,7 @@ LouvainResult detect_communities_louvain(const CSRGraph& graph, const LouvainCon
     }
     result.num_communities = n;
 
-    if (n == 0U || graph.total_weight <= 0.0) {
+    if (n == 0U || graph.col_idx.empty()) {
         return result;
     }
 
