@@ -153,11 +153,28 @@ collect_sorted_node_ids(const std::span<const WeightedEdge> direct_edges,
     return count;
 }
 
+// Computes (a * b) / denom without intermediate overflow or premature subnormal underflow.
+[[nodiscard]] double scaled_product(const double a, const double b, const double denom) noexcept {
+    if (a == 0.0 || b == 0.0) {
+        return 0.0;
+    }
+    int exp_a = 0;
+    int exp_b = 0;
+    int exp_d = 0;
+    const double mant_a = std::frexp(a, &exp_a);
+    const double mant_b = std::frexp(b, &exp_b);
+    const double mant_d = std::frexp(denom, &exp_d);
+    return std::ldexp((mant_a * mant_b) / mant_d, (exp_a + exp_b) - exp_d);
+}
+
 void project_single_institution(std::vector<MemberEntry>& members, const GraphBuildConfig& config,
                                 std::vector<RawArc>& arcs) {
     std::ranges::sort(members, [](const MemberEntry& a, const MemberEntry& b) {
         if (a.node_idx != b.node_idx) {
             return a.node_idx < b.node_idx;
+        }
+        if (a.span.known != b.span.known) {
+            return a.span.known < b.span.known;
         }
         if (a.span.start != b.span.start) {
             return a.span.start < b.span.start;
@@ -175,8 +192,8 @@ void project_single_institution(std::vector<MemberEntry>& members, const GraphBu
     }
 
     const auto tol = static_cast<int32_t>(config.overlap_tolerance_years);
-    const double size_scale =
-        config.normalize_projection_by_size ? (1.0 / static_cast<double>(unique_count - 1U)) : 1.0;
+    const double denom =
+        config.normalize_projection_by_size ? static_cast<double>(unique_count - 1U) : 1.0;
 
     std::unordered_map<uint64_t, double> pair_weights;
     for (std::size_t i = 0; i < members.size(); ++i) {
@@ -185,8 +202,8 @@ void project_single_institution(std::vector<MemberEntry>& members, const GraphBu
                 !spans_overlap(members[i].span, members[j].span, tol)) {
                 continue;
             }
-            const double w = config.projection_weight *
-                             std::min(members[i].weight, members[j].weight) * size_scale;
+            const double w = scaled_product(config.projection_weight,
+                                            std::min(members[i].weight, members[j].weight), denom);
             if (!std::isfinite(w)) {
                 throw std::overflow_error("Projection edge weight overflowed double");
             }

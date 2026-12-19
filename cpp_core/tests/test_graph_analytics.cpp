@@ -266,5 +266,47 @@ TEST(GraphAnalyticsTest, OrderIndependentDuplicateSumsAndExtremeWeights) {
     }
 }
 
+TEST(GraphAnalyticsTest, ProjectionOrderingWithUnknownZeroSpansAndSafeNormalizationScaling) {
+    // Unknown span vs known [0, 0] span must sort deterministically regardless of input order
+    const std::vector<AffiliationRecord> aff_a = {
+        {.person_id = 1, .institution_id = 10, .weight = 1e16},
+        {.person_id = 1, .institution_id = 10, .start_year = 0, .end_year = 0, .weight = 1e16},
+        {.person_id = 2, .institution_id = 10, .start_year = 0, .end_year = 0, .weight = 1.0},
+        {.person_id = 2, .institution_id = 10, .start_year = 1, .end_year = 1, .weight = 1e16},
+    };
+    const std::vector<AffiliationRecord> aff_b = {
+        {.person_id = 1, .institution_id = 10, .start_year = 0, .end_year = 0, .weight = 1e16},
+        {.person_id = 1, .institution_id = 10, .weight = 1e16},
+        {.person_id = 2, .institution_id = 10, .start_year = 0, .end_year = 0, .weight = 1.0},
+        {.person_id = 2, .institution_id = 10, .start_year = 1, .end_year = 1, .weight = 1e16},
+    };
+    GraphBuildConfig det_cfg;
+    det_cfg.projection_weight = 1.0;
+    const CSRGraph g_a = build_csr_graph({}, aff_a, det_cfg);
+    const CSRGraph g_b = build_csr_graph({}, aff_b, det_cfg);
+    EXPECT_DOUBLE_EQ(g_a.total_weight, g_b.total_weight);
+
+    // projection_weight = 2.0, member weights = 1e308, 3 unique members (denom = 2.0) -> 1e308
+    const std::vector<AffiliationRecord> scale_aff = {
+        {.person_id = 1,
+         .institution_id = 20,
+         .start_year = 1800,
+         .end_year = 1810,
+         .weight = 1e308},
+        {.person_id = 2,
+         .institution_id = 20,
+         .start_year = 1805,
+         .end_year = 1815,
+         .weight = 1e308},
+        {.person_id = 3, .institution_id = 20, .start_year = 1850, .end_year = 1860, .weight = 1.0},
+    };
+    GraphBuildConfig scale_cfg;
+    scale_cfg.projection_weight = 2.0;
+    scale_cfg.normalize_projection_by_size = true;
+    const CSRGraph g_scaled = build_csr_graph({}, scale_aff, scale_cfg);
+    EXPECT_EQ(g_scaled.edge_count(), 1U);
+    EXPECT_DOUBLE_EQ(g_scaled.total_weight, 1e308);
+}
+
 } // namespace
 } // namespace prosopo
