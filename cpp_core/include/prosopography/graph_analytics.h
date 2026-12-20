@@ -30,6 +30,9 @@ struct GraphBuildConfig {
     std::size_t max_institution_members = 500;
 };
 
+// Symmetric (undirected) weighted CSR graph.
+// Analytics functions require reciprocal (u, v, w) and (v, u, w) entries,
+// which build_csr_graph() guarantees automatically.
 struct CSRGraph {
     std::vector<uint64_t> index_to_id;
     std::vector<uint32_t> row_ptr;

@@ -158,6 +158,9 @@ collect_sorted_node_ids(const std::span<const WeightedEdge> direct_edges,
     if (a == 0.0 || b == 0.0) {
         return 0.0;
     }
+    if (denom == 1.0) {
+        return a * b;
+    }
     if constexpr (std::numeric_limits<long double>::digits > std::numeric_limits<double>::digits &&
                   std::numeric_limits<long double>::max_exponent >=
                       (2 * std::numeric_limits<double>::max_exponent)) {
