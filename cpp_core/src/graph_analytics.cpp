@@ -158,13 +158,21 @@ collect_sorted_node_ids(const std::span<const WeightedEdge> direct_edges,
     if (a == 0.0 || b == 0.0) {
         return 0.0;
     }
-    int exp_a = 0;
-    int exp_b = 0;
-    int exp_d = 0;
-    const double mant_a = std::frexp(a, &exp_a);
-    const double mant_b = std::frexp(b, &exp_b);
-    const double mant_d = std::frexp(denom, &exp_d);
-    return std::ldexp((mant_a * mant_b) / mant_d, (exp_a + exp_b) - exp_d);
+    if constexpr (std::numeric_limits<long double>::digits > std::numeric_limits<double>::digits &&
+                  std::numeric_limits<long double>::max_exponent >=
+                      (2 * std::numeric_limits<double>::max_exponent)) {
+        const long double exact = (static_cast<long double>(a) * static_cast<long double>(b)) /
+                                  static_cast<long double>(denom);
+        return static_cast<double>(exact);
+    } else {
+        int exp_a = 0;
+        int exp_b = 0;
+        int exp_d = 0;
+        const double mant_a = std::frexp(a, &exp_a);
+        const double mant_b = std::frexp(b, &exp_b);
+        const double mant_d = std::frexp(denom, &exp_d);
+        return std::ldexp((mant_a * mant_b) / mant_d, (exp_a + exp_b) - exp_d);
+    }
 }
 
 void project_single_institution(std::vector<MemberEntry>& members, const GraphBuildConfig& config,
@@ -389,7 +397,7 @@ void brandes_accumulate_source(const CSRGraph& graph, const uint32_t source,
 struct BrandesWorkerContext {
     const CSRGraph& graph;
     std::vector<std::vector<double>>& thread_cb;
-    std::atomic<uint32_t> next_source{0};
+    std::atomic<std::size_t> next_source{0};
     std::atomic<bool> failed{false};
     std::mutex exc_mutex;
     std::exception_ptr first_exception;
@@ -406,11 +414,11 @@ void run_brandes_worker(BrandesWorkerContext& ctx, const std::size_t worker_id,
         BrandesScratch scratch(n);
         std::vector<double>& local_cb = ctx.thread_cb[worker_id];
         while (!stop_token.stop_requested() && !ctx.failed.load()) {
-            const uint32_t source = ctx.next_source.fetch_add(1U);
+            const std::size_t source = ctx.next_source.fetch_add(1U);
             if (source >= n) {
                 break;
             }
-            brandes_accumulate_source(ctx.graph, source, scratch, local_cb);
+            brandes_accumulate_source(ctx.graph, static_cast<uint32_t>(source), scratch, local_cb);
         }
     } catch (...) {
         const std::scoped_lock lock(ctx.exc_mutex);

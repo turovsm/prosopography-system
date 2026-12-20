@@ -242,7 +242,7 @@ TEST(GraphAnalyticsTest, OrderIndependentDuplicateSumsAndExtremeWeights) {
         {.u = 1, .v = 2, .weight = 1.0},
         {.u = 1, .v = 2, .weight = 1e16},
     });
-    EXPECT_DOUBLE_EQ(order_a.total_weight, order_b.total_weight);
+    EXPECT_EQ(order_a.total_weight, order_b.total_weight);
     EXPECT_DOUBLE_EQ(order_a.total_weight, 1e16 + 2.0);
 
     // Extreme tiny weight (1e-310): PageRank stays finite and conserves mass
@@ -284,7 +284,7 @@ TEST(GraphAnalyticsTest, ProjectionOrderingWithUnknownZeroSpansAndSafeNormalizat
     det_cfg.projection_weight = 1.0;
     const CSRGraph g_a = build_csr_graph({}, aff_a, det_cfg);
     const CSRGraph g_b = build_csr_graph({}, aff_b, det_cfg);
-    EXPECT_DOUBLE_EQ(g_a.total_weight, g_b.total_weight);
+    EXPECT_EQ(g_a.total_weight, g_b.total_weight);
 
     // projection_weight = 2.0, member weights = 1e308, 3 unique members (denom = 2.0) -> 1e308
     const std::vector<AffiliationRecord> scale_aff = {
@@ -306,6 +306,28 @@ TEST(GraphAnalyticsTest, ProjectionOrderingWithUnknownZeroSpansAndSafeNormalizat
     const CSRGraph g_scaled = build_csr_graph({}, scale_aff, scale_cfg);
     EXPECT_EQ(g_scaled.edge_count(), 1U);
     EXPECT_DOUBLE_EQ(g_scaled.total_weight, 1e308);
+
+    // Subnormal boundary: exact result > 0.5 * denorm_min() must round to denorm_min(), not 0
+    const std::vector<AffiliationRecord> subnormal_aff = {
+        {.person_id = 1,
+         .institution_id = 30,
+         .start_year = 1800,
+         .end_year = 1810,
+         .weight = 0x1.7ffffffffffffp-537},
+        {.person_id = 2,
+         .institution_id = 30,
+         .start_year = 1805,
+         .end_year = 1815,
+         .weight = 0x1.7ffffffffffffp-537},
+        {.person_id = 3, .institution_id = 30, .start_year = 1850, .end_year = 1860, .weight = 1.0},
+        {.person_id = 4, .institution_id = 30, .start_year = 1870, .end_year = 1880, .weight = 1.0},
+    };
+    GraphBuildConfig subnormal_cfg;
+    subnormal_cfg.projection_weight = 0x1.0000000000001p-537;
+    subnormal_cfg.normalize_projection_by_size = true;
+    const CSRGraph g_sub = build_csr_graph({}, subnormal_aff, subnormal_cfg);
+    EXPECT_EQ(g_sub.edge_count(), 1U);
+    EXPECT_EQ(g_sub.total_weight, std::numeric_limits<double>::denorm_min());
 }
 
 } // namespace
