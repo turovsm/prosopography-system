@@ -7,7 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(PROSOPO_BUILD_TESTS "Build C++ GoogleTest suite" ON)
-option(PROSOPO_BUILD_PYTHON "Build Python nanobind extension" OFF)
+option(PROSOPO_BUILD_PYTHON "Build nanobind Python extension module" OFF)
 option(PROSOPO_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(PROSOPO_ENABLE_SANITIZERS "Enable ASan and UBSan (GCC/Clang)" OFF)
 
@@ -74,4 +74,24 @@ if(PROSOPO_BUILD_TESTS)
 
     include(GoogleTest)
     gtest_discover_tests(prosopography_tests)
+endif()
+
+if(PROSOPO_BUILD_PYTHON)
+    find_package(Python 3.11 REQUIRED COMPONENTS Interpreter Development.Module)
+    execute_process(
+        COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        OUTPUT_VARIABLE nanobind_ROOT
+        RESULT_VARIABLE nanobind_RC
+    )
+    if(NOT nanobind_RC EQUAL 0)
+        message(FATAL_ERROR "Failed to locate nanobind CMake directory via Python")
+    endif()
+    find_package(nanobind CONFIG REQUIRED)
+
+    nanobind_add_module(prosopo_core NB_STATIC python/bindings.cpp)
+    target_link_libraries(prosopo_core PRIVATE prosopography_core)
+    target_compile_options(prosopo_core PRIVATE ${PROSOPO_WARN_FLAGS})
+
+    install(TARGETS prosopo_core LIBRARY DESTINATION .)
 endif()
