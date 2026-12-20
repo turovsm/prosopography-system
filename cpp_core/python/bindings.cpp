@@ -1,7 +1,7 @@
 // clang-format off
 #include <nanobind/nanobind.h>
 // clang-format on
-//
+
 #include "prosopography/entity_resolution.h"
 #include "prosopography/graph_analytics.h"
 #include "prosopography/text_norm.h"
@@ -153,9 +153,11 @@ void bind_entity_resolution(nb::module_& m) {
     m.def(
         "run_entity_resolution",
         [](const std::vector<prosopo::EntityRecord>& records, const prosopo::ERConfig& config) {
-            return prosopo::run_entity_resolution(records, config);
+            const prosopo::ERConfig config_snapshot = config;
+            const nb::gil_scoped_release release;
+            return prosopo::run_entity_resolution(records, config_snapshot);
         },
-        "records"_a, "config"_a = prosopo::ERConfig{}, nb::call_guard<nb::gil_scoped_release>());
+        "records"_a, "config"_a = prosopo::ERConfig{});
 }
 
 void bind_graph_analytics(nb::module_& m) {
@@ -290,24 +292,60 @@ void bind_graph_analytics(nb::module_& m) {
         [](const std::vector<prosopo::WeightedEdge>& direct_edges,
            const std::vector<prosopo::AffiliationRecord>& affiliations,
            const prosopo::GraphBuildConfig& config, const std::vector<uint64_t>& extra_node_ids) {
-            return prosopo::build_csr_graph(direct_edges, affiliations, config, extra_node_ids);
+            const prosopo::GraphBuildConfig config_snapshot = config;
+            const nb::gil_scoped_release release;
+            return prosopo::build_csr_graph(direct_edges, affiliations, config_snapshot,
+                                            extra_node_ids);
         },
         "direct_edges"_a, "affiliations"_a = std::vector<prosopo::AffiliationRecord>{},
-        "config"_a = prosopo::GraphBuildConfig{}, "extra_node_ids"_a = std::vector<uint64_t>{},
-        nb::call_guard<nb::gil_scoped_release>());
+        "config"_a = prosopo::GraphBuildConfig{}, "extra_node_ids"_a = std::vector<uint64_t>{});
 
-    m.def("compute_pagerank", &prosopo::compute_pagerank, "graph"_a,
-          "config"_a = prosopo::PageRankConfig{}, nb::call_guard<nb::gil_scoped_release>());
+    m.def(
+        "compute_pagerank",
+        [](const prosopo::CSRGraph& graph, const prosopo::PageRankConfig& config) {
+            const prosopo::CSRGraph graph_snapshot = graph;
+            const prosopo::PageRankConfig config_snapshot = config;
+            const nb::gil_scoped_release release;
+            return prosopo::compute_pagerank(graph_snapshot, config_snapshot);
+        },
+        "graph"_a, "config"_a = prosopo::PageRankConfig{});
 
-    m.def("compute_betweenness_centrality", &prosopo::compute_betweenness_centrality, "graph"_a,
-          "config"_a = prosopo::BetweennessConfig{}, nb::call_guard<nb::gil_scoped_release>());
+    m.def(
+        "compute_betweenness_centrality",
+        [](const prosopo::CSRGraph& graph, const prosopo::BetweennessConfig& config) {
+            const prosopo::CSRGraph graph_snapshot = graph;
+            const prosopo::BetweennessConfig config_snapshot = config;
+            const nb::gil_scoped_release release;
+            return prosopo::compute_betweenness_centrality(graph_snapshot, config_snapshot);
+        },
+        "graph"_a, "config"_a = prosopo::BetweennessConfig{});
 
-    m.def("detect_communities_louvain", &prosopo::detect_communities_louvain, "graph"_a,
-          "config"_a = prosopo::LouvainConfig{}, nb::call_guard<nb::gil_scoped_release>());
+    m.def(
+        "detect_communities_louvain",
+        [](const prosopo::CSRGraph& graph, const prosopo::LouvainConfig& config) {
+            const prosopo::CSRGraph graph_snapshot = graph;
+            const prosopo::LouvainConfig config_snapshot = config;
+            const nb::gil_scoped_release release;
+            return prosopo::detect_communities_louvain(graph_snapshot, config_snapshot);
+        },
+        "graph"_a, "config"_a = prosopo::LouvainConfig{});
 
-    m.def("compute_graph_analytics", &prosopo::compute_graph_analytics, "graph"_a,
-          "pr_config"_a = prosopo::PageRankConfig{}, "bc_config"_a = prosopo::BetweennessConfig{},
-          "louvain_config"_a = prosopo::LouvainConfig{}, nb::call_guard<nb::gil_scoped_release>());
+    m.def(
+        "compute_graph_analytics",
+        [](const prosopo::CSRGraph& graph, const prosopo::PageRankConfig& pr_config,
+           const prosopo::BetweennessConfig& bc_config,
+           const prosopo::LouvainConfig& louvain_config) {
+            const prosopo::CSRGraph graph_snapshot = graph;
+            const prosopo::PageRankConfig pr_snapshot = pr_config;
+            const prosopo::BetweennessConfig bc_snapshot = bc_config;
+            const prosopo::LouvainConfig louvain_snapshot = louvain_config;
+            const nb::gil_scoped_release release;
+            return prosopo::compute_graph_analytics(graph_snapshot, pr_snapshot, bc_snapshot,
+                                                    louvain_snapshot);
+        },
+        "graph"_a, "pr_config"_a = prosopo::PageRankConfig{},
+        "bc_config"_a = prosopo::BetweennessConfig{},
+        "louvain_config"_a = prosopo::LouvainConfig{});
 }
 
 } // namespace
