@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpp-core:
+    name: C++20 Core (Format, Lint, ASan/UBSan, Test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cpp_core
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: sudo apt-get update && sudo apt-get install -y clang clang-format clang-tidy
+
+      - name: Check formatting (clang-format)
+        run: |
+          find include src python tests -type f \( -name '*.h' -o -name '*.cpp' \) \
+            -exec clang-format --dry-run --Werror {} +
+
+      - name: Configure CMake (Clang + Werror + ASan/UBSan)
+        env:
+          CXX: clang++
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DPROSOPO_BUILD_TESTS=ON \
+            -DPROSOPO_WARNINGS_AS_ERRORS=ON \
+            -DPROSOPO_ENABLE_SANITIZERS=ON
+
+      - name: Build
+        run: cmake --build build -j
+
+      - name: Run clang-tidy
+        run: |
+          find src -type f -name '*.cpp' -exec clang-tidy -p build {} +
+
+      - name: Run GoogleTest under ASan/UBSan
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build --output-on-failure
+  python-bindings:
+    name: Python Bindings (nanobind + pytest)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Build prosopo_core and run pytest
+        run: |
+          uv venv .venv --python 3.12
+          uv pip install --python .venv/bin/python pytest ./cpp_core
+          .venv/bin/pytest cpp_core/tests/test_bindings.py -v
