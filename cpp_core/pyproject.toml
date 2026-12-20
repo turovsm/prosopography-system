@@ -1,14 +1,21 @@
 [build-system]
-requires = ["scikit-build-core>=0.10", "nanobind>=2.2"]
+requires = ["scikit-build-core>=0.10", "nanobind>=2.4"]
 build-backend = "scikit_build_core.build"
 
 [project]
-name = "prosopography-core"
+name = "prosopo-core"
 version = "0.1.0"
-requires-python = ">=3.12"
-dependencies = ["numpy>=2.0"]
+description = "C++20 computational core for the historical Russian prosopography system"
+requires-python = ">=3.11"
 
 [tool.scikit-build]
 cmake.build-type = "Release"
-cmake.define.PROSOPO_BUILD_TESTS = "OFF"
-cmake.define.PROSOPO_BUILD_PYTHON = "ON"
+cmake.source-dir = "."
+wheel.packages = []
+
+[tool.scikit-build.cmake.define]
+PROSOPO_BUILD_PYTHON = "ON"
+PROSOPO_BUILD_TESTS = "OFF"
+PROSOPO_ENABLE_SANITIZERS = "OFF"
+PROSOPO_WARNINGS_AS_ERRORS = "ON"
+
