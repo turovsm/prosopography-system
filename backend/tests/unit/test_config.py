@@ -40,13 +40,14 @@ def test_connection_urls_preserve_spaces_and_bracket_ipv6(monkeypatch: pytest.Mo
     monkeypatch.setenv("DB__USER", "user name")
     monkeypatch.setenv("DB__PASSWORD", "pass word")
     monkeypatch.setenv("DB__HOST", "::1")
+    monkeypatch.setenv("DB__NAME", "my db?v=1")
     monkeypatch.setenv("REDIS__PASSWORD", "redis pass")
     monkeypatch.setenv("REDIS__HOST", "::1")
 
     settings = Settings(_env_file=None)
 
     assert (
-        settings.db.url == "postgresql+asyncpg://user%20name:pass%20word@[::1]:5432/prosopography"
+        settings.db.url == "postgresql+asyncpg://user%20name:pass%20word@[::1]:5432/my%20db%3Fv%3D1"
     )
     assert settings.redis.url == "redis://:redis%20pass@[::1]:6379/0"
 
@@ -54,5 +55,6 @@ def test_connection_urls_preserve_spaces_and_bracket_ipv6(monkeypatch: pytest.Mo
     monkeypatch.setenv("DB__HOST", "[::1]")
     bracketed = Settings(_env_file=None)
     assert (
-        bracketed.db.url == "postgresql+asyncpg://user%20name:pass%20word@[::1]:5432/prosopography"
+        bracketed.db.url
+        == "postgresql+asyncpg://user%20name:pass%20word@[::1]:5432/my%20db%3Fv%3D1"
     )

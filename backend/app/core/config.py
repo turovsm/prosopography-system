@@ -61,7 +61,8 @@ class DatabaseSettings(BaseModel):
         user = quote(self.user, safe="")
         password = quote(self.password.get_secret_value(), safe="")
         host = _format_url_host(self.host)
-        return f"postgresql+asyncpg://{user}:{password}@{host}:{self.port}/{self.name}"
+        name = quote(self.name, safe="")
+        return f"postgresql+asyncpg://{user}:{password}@{host}:{self.port}/{name}"
 
 
 class RedisSettings(BaseModel):
