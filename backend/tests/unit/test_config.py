@@ -1,0 +1,36 @@
+import pytest
+from pydantic import ValidationError
+
+from app.core.config import EntityResolutionSettings, IngestionSettings, Settings
+
+
+def test_nested_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SERVER__PORT", "9123")
+    monkeypatch.setenv("DB__USER", "custom_user")
+    monkeypatch.setenv("DB__PASSWORD", "p@ss:word/1")
+    monkeypatch.setenv("DB__HOST", "db.internal")
+    monkeypatch.setenv("DB__PORT", "5433")
+    monkeypatch.setenv("DB__NAME", "custom_db")
+    monkeypatch.setenv("REDIS__PASSWORD", "r@dis")
+    monkeypatch.setenv("CPP__MAX_WORKERS", "8")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.server.port == 9123
+    assert (
+        settings.db.url
+        == "postgresql+asyncpg://custom_user:p%40ss%3Aword%2F1@db.internal:5433/custom_db"
+    )
+    assert settings.redis.url == "redis://:r%40dis@localhost:6379/0"
+    assert settings.cpp.max_workers == 8
+
+
+def test_config_invariants_reject_invalid_values() -> None:
+    with pytest.raises(ValidationError):
+        EntityResolutionSettings(hitl_threshold=0.95, auto_merge_threshold=0.90)
+
+    with pytest.raises(ValidationError):
+        EntityResolutionSettings(weight_name=1e-15, weight_date=1e10, weight_context=0.0)
+
+    with pytest.raises(ValidationError):
+        IngestionSettings(chunk_size_chars=500, chunk_overlap_chars=500)

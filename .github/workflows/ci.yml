@@ -73,3 +73,37 @@ jobs:
           uv venv .venv --python 3.12
           uv pip install --python .venv/bin/python pytest ./cpp_core
           .venv/bin/pytest cpp_core/tests/test_bindings.py -v
+
+  backend:
+    name: Backend (Ruff, Mypy, Pytest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Sync dependencies (including prosopo_core)
+        run: uv sync --frozen --python 3.12 || uv sync --python 3.12
+
+      - name: Lint & format check (Ruff)
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+
+      - name: Static type check (Mypy)
+        run: uv run mypy app tests
+
+      - name: Run pytest
+        run: uv run pytest -v
+

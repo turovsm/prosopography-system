@@ -1,0 +1,38 @@
+services:
+  postgres:
+    image: ${COMPOSE_POSTGRES_IMAGE:-postgres:16-alpine}
+    container_name: ${COMPOSE_POSTGRES_CONTAINER:-prosopo-postgres}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB__USER:-prosopo}
+      POSTGRES_PASSWORD: ${DB__PASSWORD:-prosopo_dev_password}
+      POSTGRES_DB: ${DB__NAME:-prosopography}
+    ports:
+      - "${DB__PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB__USER:-prosopo} -d ${DB__NAME:-prosopography}"]
+      interval: ${COMPOSE_POSTGRES_HEALTH_INTERVAL:-5s}
+      timeout: ${COMPOSE_POSTGRES_HEALTH_TIMEOUT:-5s}
+      retries: ${COMPOSE_POSTGRES_HEALTH_RETRIES:-5}
+
+  redis:
+    image: ${COMPOSE_REDIS_IMAGE:-redis:7-alpine}
+    container_name: ${COMPOSE_REDIS_CONTAINER:-prosopo-redis}
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS__PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: ${COMPOSE_REDIS_HEALTH_INTERVAL:-5s}
+      timeout: ${COMPOSE_REDIS_HEALTH_TIMEOUT:-5s}
+      retries: ${COMPOSE_REDIS_HEALTH_RETRIES:-5}
+
+volumes:
+  postgres_data:
+  redis_data:
+
