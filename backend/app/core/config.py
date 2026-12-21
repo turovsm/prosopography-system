@@ -1,11 +1,23 @@
+import ipaddress
 from functools import lru_cache
 from typing import Literal
-from urllib.parse import quote_plus
+from urllib.parse import quote
 
 from pydantic import BaseModel, Field, SecretStr, computed_field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _MIN_RELATIVE_NAME_WEIGHT = 1e-9
+
+
+def _format_url_host(host: str) -> str:
+    stripped = host.strip()
+    if stripped.startswith("[") and stripped.endswith("]"):
+        return stripped
+    try:
+        ipaddress.IPv6Address(stripped)
+    except ValueError:
+        return stripped
+    return f"[{stripped}]"
 
 
 class AppSettings(BaseModel):
@@ -46,9 +58,10 @@ class DatabaseSettings(BaseModel):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def url(self) -> str:
-        user = quote_plus(self.user)
-        password = quote_plus(self.password.get_secret_value())
-        return f"postgresql+asyncpg://{user}:{password}@{self.host}:{self.port}/{self.name}"
+        user = quote(self.user, safe="")
+        password = quote(self.password.get_secret_value(), safe="")
+        host = _format_url_host(self.host)
+        return f"postgresql+asyncpg://{user}:{password}@{host}:{self.port}/{self.name}"
 
 
 class RedisSettings(BaseModel):
@@ -64,8 +77,9 @@ class RedisSettings(BaseModel):
     @property
     def url(self) -> str:
         raw_pw = self.password.get_secret_value()
-        auth = f":{quote_plus(raw_pw)}@" if raw_pw else ""
-        return f"redis://{auth}{self.host}:{self.port}/{self.db}"
+        auth = f":{quote(raw_pw, safe='')}@" if raw_pw else ""
+        host = _format_url_host(self.host)
+        return f"redis://{auth}{host}:{self.port}/{self.db}"
 
 
 class SecuritySettings(BaseModel):

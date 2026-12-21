@@ -34,3 +34,25 @@ def test_config_invariants_reject_invalid_values() -> None:
 
     with pytest.raises(ValidationError):
         IngestionSettings(chunk_size_chars=500, chunk_overlap_chars=500)
+
+
+def test_connection_urls_preserve_spaces_and_bracket_ipv6(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DB__USER", "user name")
+    monkeypatch.setenv("DB__PASSWORD", "pass word")
+    monkeypatch.setenv("DB__HOST", "::1")
+    monkeypatch.setenv("REDIS__PASSWORD", "redis pass")
+    monkeypatch.setenv("REDIS__HOST", "::1")
+
+    settings = Settings(_env_file=None)
+
+    assert (
+        settings.db.url == "postgresql+asyncpg://user%20name:pass%20word@[::1]:5432/prosopography"
+    )
+    assert settings.redis.url == "redis://:redis%20pass@[::1]:6379/0"
+
+    # Already-bracketed IPv6 literal is not double-bracketed
+    monkeypatch.setenv("DB__HOST", "[::1]")
+    bracketed = Settings(_env_file=None)
+    assert (
+        bracketed.db.url == "postgresql+asyncpg://user%20name:pass%20word@[::1]:5432/prosopography"
+    )
