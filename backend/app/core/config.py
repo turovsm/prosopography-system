@@ -55,6 +55,12 @@ class DatabaseSettings(BaseModel):
     echo: bool = False
     healthcheck_timeout_seconds: float = Field(default=2.0, gt=0.0)
 
+    @model_validator(mode="after")
+    def validate_credentials(self) -> "DatabaseSettings":
+        if not self.password.get_secret_value():
+            raise ValueError("DB__PASSWORD must not be empty")
+        return self
+
     @computed_field  # type: ignore[prop-decorator]
     @property
     def url(self) -> str:

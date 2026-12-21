@@ -36,6 +36,12 @@ def test_config_invariants_reject_invalid_values() -> None:
         IngestionSettings(chunk_size_chars=500, chunk_overlap_chars=500)
 
 
+def test_empty_database_password_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DB__PASSWORD", "")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
 def test_connection_urls_preserve_spaces_and_bracket_ipv6(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DB__USER", "user name")
     monkeypatch.setenv("DB__PASSWORD", "pass word")
