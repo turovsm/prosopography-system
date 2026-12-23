@@ -75,11 +75,31 @@ jobs:
           .venv/bin/pytest cpp_core/tests/test_bindings.py -v
 
   backend:
-    name: Backend (Ruff, Mypy, Pytest)
+    name: Backend (Ruff, Mypy, Alembic, Pytest)
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: prosopo
+          POSTGRES_PASSWORD: prosopo_ci_password
+          POSTGRES_DB: prosopography_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U prosopo -d prosopography_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=5
+    env:
+      DB__USER: prosopo
+      DB__PASSWORD: prosopo_ci_password
+      DB__HOST: 127.0.0.1
+      DB__PORT: "5432"
+      DB__NAME: prosopography_test
 
     steps:
       - name: Checkout repository
@@ -104,6 +124,13 @@ jobs:
       - name: Static type check (Mypy)
         run: uv run mypy app tests
 
-      - name: Run pytest
+      - name: Verify Alembic migrations (upgrade -> downgrade -> upgrade)
+        run: |
+          uv run alembic upgrade head
+          uv run alembic downgrade base
+          uv run alembic upgrade head
+
+      - name: Run pytest (unit, api, postgres integration)
         run: uv run pytest -v
+
 
