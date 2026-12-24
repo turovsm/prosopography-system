@@ -29,7 +29,7 @@ class SqlAlchemyUserRepository:
         return user_to_domain(model) if model is not None else None
 
     async def get_by_id_for_update(self, user_id: UUID) -> User | None:
-        stmt = select(UserModel).where(UserModel.id == user_id).with_for_update()
+        stmt = select(UserModel).where(UserModel.id == user_id).with_for_update(key_share=True)
         model = await self._session.scalar(stmt)
         return user_to_domain(model) if model is not None else None
 

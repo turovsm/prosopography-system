@@ -8,7 +8,7 @@ Create Date: 2026-12-23 23:30:00.000000
 from collections.abc import Sequence
 
 import sqlalchemy as sa
-from alembic import op
+from alembic import context, op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "1b9f4e2a7c10"
@@ -74,6 +74,19 @@ _WORKSPACE_TABLES = (
 
 
 def _assert_tables_empty(table_names: Sequence[str]) -> None:
+    if context.is_offline_mode():
+        for table_name in table_names:
+            op.execute(
+                sa.text(
+                    "DO $$ BEGIN "
+                    f'IF EXISTS (SELECT 1 FROM "{table_name}" LIMIT 1) THEN '
+                    f"RAISE EXCEPTION 'Refusing destructive schema transition: "
+                    f'table "{table_name}" contains data.\'; '
+                    "END IF; END $$;"
+                )
+            )
+        return
+
     conn = op.get_bind()
     for table_name in table_names:
         has_rows = conn.execute(
