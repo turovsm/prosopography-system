@@ -160,8 +160,13 @@ async def test_auth_tiers_quotas_workspaces_presets_and_admin_flow(
 
             logs = await client.get("/api/v1/admin/audit-logs", headers=admin_headers)
             assert logs.status_code == 200
-            actions = {entry["action"] for entry in logs.json()}
-            assert {"admin.preset_created", "admin.user_updated"}.issubset(actions)
+            records = {
+                (entry["action"], entry["actor_user_id"], entry["target_id"])
+                for entry in logs.json()
+            }
+            assert ("admin.preset_created", str(admin_user_id), preset_id) in records
+            assert ("admin.user_updated", str(admin_user_id), str(free_user_id)) in records
+
     finally:
         async with SqlAlchemyUnitOfWork(live_container.db_manager.sessionmaker) as uow:
             if created_user_ids:

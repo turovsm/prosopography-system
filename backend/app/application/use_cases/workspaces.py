@@ -79,22 +79,26 @@ class CreateWorkspaceUseCase:
         if not name:
             raise ValidationError("Workspace name must not be empty", code="invalid_workspace_name")
 
-        max_workspaces = _resolve_max_workspaces(
-            owner,
-            free_max_workspaces=self._free_max_workspaces,
-            pro_max_workspaces=self._pro_max_workspaces,
-        )
-
         async with self._uow_factory() as uow:
+            locked_owner = await uow.users.get_by_id_for_update(owner.id)
+            if locked_owner is None or not locked_owner.is_active:
+                raise NotFoundError("Owner account not found", code="user_not_found")
+
+            max_workspaces = _resolve_max_workspaces(
+                locked_owner,
+                free_max_workspaces=self._free_max_workspaces,
+                pro_max_workspaces=self._pro_max_workspaces,
+            )
+
             if max_workspaces > 0:
-                current_count = await uow.workspaces.count_for_owner(owner.id)
+                current_count = await uow.workspaces.count_for_owner(locked_owner.id)
                 if current_count >= max_workspaces:
                     raise ForbiddenError(
                         f"Workspace limit reached ({max_workspaces}) for your plan tier",
                         code="workspace_quota_exceeded",
                     )
 
-            if await uow.workspaces.get_by_owner_and_slug(owner.id, slug) is not None:
+            if await uow.workspaces.get_by_owner_and_slug(locked_owner.id, slug) is not None:
                 raise ConflictError(
                     "A workspace with this slug already exists",
                     code="workspace_slug_taken",
@@ -112,7 +116,7 @@ class CreateWorkspaceUseCase:
             workspace = await uow.workspaces.add(
                 Workspace(
                     id=uuid4(),
-                    owner_id=owner.id,
+                    owner_id=locked_owner.id,
                     slug=slug,
                     name=name,
                     description=data.description.strip(),

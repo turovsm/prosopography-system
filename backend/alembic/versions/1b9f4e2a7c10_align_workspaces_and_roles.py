@@ -40,23 +40,56 @@ _ER_STATUS = postgresql.ENUM(
     create_type=False,
 )
 
+_LEGACY_TABLES = (
+    "provenance_spans",
+    "person_relations",
+    "factoids",
+    "er_candidates",
+    "document_chunks",
+    "affiliations",
+    "project_memberships",
+    "persons",
+    "institutions",
+    "graph_snapshots",
+    "documents",
+    "projects",
+)
+
+_WORKSPACE_TABLES = (
+    "provenance_spans",
+    "person_relations",
+    "person_merge_events",
+    "factoids",
+    "er_candidates",
+    "document_chunks",
+    "affiliations",
+    "persons",
+    "institutions",
+    "graph_snapshots",
+    "documents",
+    "audit_logs",
+    "workspaces",
+    "schema_presets",
+)
+
+
+def _assert_tables_empty(table_names: Sequence[str]) -> None:
+    conn = op.get_bind()
+    for table_name in table_names:
+        has_rows = conn.execute(
+            sa.text(f'SELECT EXISTS (SELECT 1 FROM "{table_name}" LIMIT 1)')
+        ).scalar()
+        if has_rows:
+            raise RuntimeError(
+                f"Refusing destructive schema transition: table '{table_name}' contains data. "
+                "Export or migrate existing rows before running revision 1b9f4e2a7c10."
+            )
+
 
 def upgrade() -> None:
     # 1. Drop old project-scoped tables from initial draft revision (users stays intact).
-    for table_name in (
-        "provenance_spans",
-        "person_relations",
-        "factoids",
-        "er_candidates",
-        "document_chunks",
-        "affiliations",
-        "project_memberships",
-        "persons",
-        "institutions",
-        "graph_snapshots",
-        "documents",
-        "projects",
-    ):
+    _assert_tables_empty(_LEGACY_TABLES)
+    for table_name in _LEGACY_TABLES:
         op.drop_table(table_name)
 
     for enum_name in ("tenant_role_enum", "institution_type_enum", "factoid_type_enum"):
@@ -796,29 +829,15 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    for table_name in (
-        "provenance_spans",
-        "person_relations",
-        "person_merge_events",
-        "factoids",
-        "er_candidates",
-        "document_chunks",
-        "affiliations",
-        "persons",
-        "institutions",
-        "graph_snapshots",
-        "documents",
-        "audit_logs",
-        "workspaces",
-        "schema_presets",
-    ):
+    _assert_tables_empty(_WORKSPACE_TABLES)
+    for table_name in _WORKSPACE_TABLES:
         op.drop_table(table_name)
 
     op.drop_column("users", "quota_overrides_json")
     op.drop_column("users", "role")
     postgresql.ENUM(name="user_role_enum").drop(op.get_bind(), checkfirst=True)
 
-    # Restore 086afadb96a7 schema so `alembic downgrade base` succeeds cleanly.
+    # Restore the complete 086afadb96a7 predecessor schema.
     op.create_table(
         "projects",
         sa.Column("slug", sa.String(length=120), nullable=False),
@@ -868,6 +887,13 @@ def downgrade() -> None:
             server_default=sa.text("now()"),
             nullable=False,
         ),
+        sa.CheckConstraint("char_count >= 0", name=op.f("ck_documents_char_count_non_negative")),
+        sa.ForeignKeyConstraint(
+            ["created_by"],
+            ["users.id"],
+            name=op.f("fk_documents_created_by_users"),
+            ondelete="SET NULL",
+        ),
         sa.ForeignKeyConstraint(
             ["project_id"],
             ["projects.id"],
@@ -875,6 +901,7 @@ def downgrade() -> None:
             ondelete="CASCADE",
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_documents")),
+        sa.UniqueConstraint("project_id", "content_sha256", name="uq_documents_project_sha256"),
         sa.UniqueConstraint("project_id", "id", name="uq_documents_project_id_id"),
     )
     op.create_index(
@@ -896,6 +923,15 @@ def downgrade() -> None:
             sa.DateTime(timezone=True),
             server_default=sa.text("now()"),
             nullable=False,
+        ),
+        sa.CheckConstraint(
+            "edge_count >= 0", name=op.f("ck_graph_snapshots_edge_count_non_negative")
+        ),
+        sa.CheckConstraint(
+            "node_count >= 0", name=op.f("ck_graph_snapshots_node_count_non_negative")
+        ),
+        sa.CheckConstraint(
+            "num_communities >= 0", name=op.f("ck_graph_snapshots_num_communities_non_negative")
         ),
         sa.ForeignKeyConstraint(
             ["project_id"],
@@ -952,7 +988,11 @@ def downgrade() -> None:
             ondelete="CASCADE",
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_institutions")),
+        sa.UniqueConstraint("core_id", name=op.f("uq_institutions_core_id")),
         sa.UniqueConstraint("project_id", "id", name="uq_institutions_project_id_id"),
+        sa.UniqueConstraint(
+            "project_id", "name_normalized", name="uq_institutions_project_name_norm"
+        ),
     )
 
     op.create_table(
@@ -964,7 +1004,12 @@ def downgrade() -> None:
         sa.Column("patronymic", sa.String(length=200), nullable=False),
         sa.Column("surname_normalized", sa.String(length=200), nullable=False),
         sa.Column("surname_phonetic", sa.String(length=64), nullable=False),
+        sa.Column("birth_year_min", sa.SmallInteger(), nullable=True),
+        sa.Column("birth_year_max", sa.SmallInteger(), nullable=True),
+        sa.Column("death_year_min", sa.SmallInteger(), nullable=True),
+        sa.Column("death_year_max", sa.SmallInteger(), nullable=True),
         sa.Column("is_merged", sa.Boolean(), nullable=False),
+        sa.Column("merged_into_id", sa.UUID(), nullable=True),
         sa.Column("id", sa.UUID(), nullable=False),
         sa.Column(
             "updated_at",
@@ -978,6 +1023,25 @@ def downgrade() -> None:
             server_default=sa.text("now()"),
             nullable=False,
         ),
+        sa.CheckConstraint(
+            "birth_year_min IS NULL OR birth_year_max IS NULL OR birth_year_min <= birth_year_max",
+            name=op.f("ck_persons_birth_year_order"),
+        ),
+        sa.CheckConstraint(
+            "death_year_min IS NULL OR death_year_max IS NULL OR death_year_min <= death_year_max",
+            name=op.f("ck_persons_death_year_order"),
+        ),
+        sa.CheckConstraint(
+            "merged_into_id IS NULL OR merged_into_id <> id", name=op.f("ck_persons_no_self_merge")
+        ),
+        sa.ForeignKeyConstraint(
+            ["project_id", "merged_into_id"],
+            ["persons.project_id", "persons.id"],
+            name="fk_persons_project_merged_into",
+            ondelete="RESTRICT",
+            initially="DEFERRED",
+            deferrable=True,
+        ),
         sa.ForeignKeyConstraint(
             ["project_id"],
             ["projects.id"],
@@ -985,6 +1049,7 @@ def downgrade() -> None:
             ondelete="CASCADE",
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_persons")),
+        sa.UniqueConstraint("core_id", name=op.f("uq_persons_core_id")),
         sa.UniqueConstraint("project_id", "id", name="uq_persons_project_id_id"),
     )
     op.create_index(
@@ -1016,9 +1081,20 @@ def downgrade() -> None:
             server_default=sa.text("now()"),
             nullable=False,
         ),
-        sa.ForeignKeyConstraint(["project_id"], ["projects.id"], ondelete="CASCADE"),
-        sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(
+            ["project_id"],
+            ["projects.id"],
+            name=op.f("fk_project_memberships_project_id_projects"),
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["user_id"],
+            ["users.id"],
+            name=op.f("fk_project_memberships_user_id_users"),
+            ondelete="CASCADE",
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_project_memberships")),
+        sa.UniqueConstraint("project_id", "user_id", name="uq_project_memberships_project_user"),
     )
     op.create_index(
         op.f("ix_project_memberships_project_id"),
@@ -1035,7 +1111,34 @@ def downgrade() -> None:
         sa.Column("project_id", sa.UUID(), nullable=False),
         sa.Column("person_id", sa.UUID(), nullable=False),
         sa.Column("institution_id", sa.UUID(), nullable=False),
+        sa.Column("role_title", sa.String(length=255), nullable=False),
+        sa.Column("start_year", sa.SmallInteger(), nullable=True),
+        sa.Column("end_year", sa.SmallInteger(), nullable=True),
+        sa.Column("weight", sa.Double(), nullable=False),
         sa.Column("id", sa.UUID(), nullable=False),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
+        ),
+        sa.CheckConstraint(
+            "start_year IS NULL OR end_year IS NULL OR start_year <= end_year",
+            name=op.f("ck_affiliations_year_order"),
+        ),
+        sa.CheckConstraint("weight > 0", name=op.f("ck_affiliations_weight_positive")),
+        sa.ForeignKeyConstraint(
+            ["project_id", "institution_id"],
+            ["institutions.project_id", "institutions.id"],
+            name="fk_affiliations_project_institution",
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["project_id", "person_id"],
+            ["persons.project_id", "persons.id"],
+            name="fk_affiliations_project_person",
+            ondelete="CASCADE",
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_affiliations")),
     )
     op.create_index(
@@ -1052,16 +1155,95 @@ def downgrade() -> None:
         "document_chunks",
         sa.Column("project_id", sa.UUID(), nullable=False),
         sa.Column("document_id", sa.UUID(), nullable=False),
+        sa.Column("chunk_index", sa.Integer(), nullable=False),
+        sa.Column("char_start", sa.Integer(), nullable=False),
+        sa.Column("char_end", sa.Integer(), nullable=False),
+        sa.Column("text", sa.Text(), nullable=False),
         sa.Column("id", sa.UUID(), nullable=False),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
+        ),
+        sa.CheckConstraint(
+            "char_start >= 0 AND char_end > char_start", name=op.f("ck_document_chunks_valid_span")
+        ),
+        sa.CheckConstraint(
+            "chunk_index >= 0", name=op.f("ck_document_chunks_chunk_index_non_negative")
+        ),
+        sa.ForeignKeyConstraint(
+            ["project_id", "document_id"],
+            ["documents.project_id", "documents.id"],
+            name="fk_document_chunks_project_document",
+            ondelete="CASCADE",
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_document_chunks")),
+        sa.UniqueConstraint("document_id", "chunk_index", name="uq_document_chunks_doc_idx"),
+        sa.UniqueConstraint("project_id", "id", name="uq_document_chunks_project_id_id"),
     )
 
     op.create_table(
         "er_candidates",
         sa.Column("project_id", sa.UUID(), nullable=False),
+        sa.Column("left_person_id", sa.UUID(), nullable=False),
+        sa.Column("right_person_id", sa.UUID(), nullable=False),
+        sa.Column("total_score", sa.Double(), nullable=False),
+        sa.Column("name_score", sa.Double(), nullable=False),
+        sa.Column("date_score", sa.Double(), nullable=True),
+        sa.Column("context_score", sa.Double(), nullable=True),
+        sa.Column("decision", _ER_DECISION, nullable=False),
         sa.Column("status", _ER_STATUS, nullable=False),
+        sa.Column("reviewed_by", sa.UUID(), nullable=True),
+        sa.Column("reviewed_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("id", sa.UUID(), nullable=False),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
+        ),
+        sa.CheckConstraint(
+            "context_score IS NULL OR (context_score >= 0 AND context_score <= 1)",
+            name=op.f("ck_er_candidates_context_score_unit_interval"),
+        ),
+        sa.CheckConstraint(
+            "date_score IS NULL OR (date_score >= 0 AND date_score <= 1)",
+            name=op.f("ck_er_candidates_date_score_unit_interval"),
+        ),
+        sa.CheckConstraint(
+            "left_person_id < right_person_id", name=op.f("ck_er_candidates_canonical_pair_order")
+        ),
+        sa.CheckConstraint(
+            "name_score >= 0 AND name_score <= 1",
+            name=op.f("ck_er_candidates_name_score_unit_interval"),
+        ),
+        sa.CheckConstraint(
+            "total_score >= 0 AND total_score <= 1",
+            name=op.f("ck_er_candidates_total_score_unit_interval"),
+        ),
+        sa.ForeignKeyConstraint(
+            ["project_id", "left_person_id"],
+            ["persons.project_id", "persons.id"],
+            name="fk_er_candidates_project_left_person",
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["project_id", "right_person_id"],
+            ["persons.project_id", "persons.id"],
+            name="fk_er_candidates_project_right_person",
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["reviewed_by"],
+            ["users.id"],
+            name=op.f("fk_er_candidates_reviewed_by_users"),
+            ondelete="SET NULL",
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_er_candidates")),
+        sa.UniqueConstraint(
+            "project_id", "left_person_id", "right_person_id", name="uq_er_candidates_project_pair"
+        ),
     )
     op.create_index(
         "ix_er_candidates_project_status", "er_candidates", ["project_id", "status"], unique=False
@@ -1070,7 +1252,9 @@ def downgrade() -> None:
     op.create_table(
         "factoids",
         sa.Column("project_id", sa.UUID(), nullable=False),
+        sa.Column("document_id", sa.UUID(), nullable=False),
         sa.Column("person_id", sa.UUID(), nullable=True),
+        sa.Column("institution_id", sa.UUID(), nullable=True),
         sa.Column(
             "factoid_type",
             sa.Enum(
@@ -1087,8 +1271,49 @@ def downgrade() -> None:
             ),
             nullable=False,
         ),
+        sa.Column("summary", sa.Text(), nullable=False),
+        sa.Column("attributes_json", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
+        sa.Column("year_start", sa.SmallInteger(), nullable=True),
+        sa.Column("year_end", sa.SmallInteger(), nullable=True),
+        sa.Column("confidence", sa.Double(), nullable=False),
         sa.Column("id", sa.UUID(), nullable=False),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
+        ),
+        sa.CheckConstraint(
+            "confidence >= 0 AND confidence <= 1", name=op.f("ck_factoids_confidence_unit_interval")
+        ),
+        sa.CheckConstraint(
+            "year_start IS NULL OR year_end IS NULL OR year_start <= year_end",
+            name=op.f("ck_factoids_year_order"),
+        ),
+        sa.ForeignKeyConstraint(
+            ["project_id", "document_id"],
+            ["documents.project_id", "documents.id"],
+            name="fk_factoids_project_document",
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["project_id", "institution_id"],
+            ["institutions.project_id", "institutions.id"],
+            name="fk_factoids_project_institution",
+            ondelete="RESTRICT",
+            initially="DEFERRED",
+            deferrable=True,
+        ),
+        sa.ForeignKeyConstraint(
+            ["project_id", "person_id"],
+            ["persons.project_id", "persons.id"],
+            name="fk_factoids_project_person",
+            ondelete="RESTRICT",
+            initially="DEFERRED",
+            deferrable=True,
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_factoids")),
+        sa.UniqueConstraint("project_id", "id", name="uq_factoids_project_id_id"),
     )
     op.create_index(
         "ix_factoids_project_person", "factoids", ["project_id", "person_id"], unique=False
@@ -1102,7 +1327,41 @@ def downgrade() -> None:
         sa.Column("project_id", sa.UUID(), nullable=False),
         sa.Column("source_person_id", sa.UUID(), nullable=False),
         sa.Column("target_person_id", sa.UUID(), nullable=False),
+        sa.Column("relation_type", sa.String(length=100), nullable=False),
+        sa.Column("weight", sa.Double(), nullable=False),
+        sa.Column("factoid_id", sa.UUID(), nullable=True),
         sa.Column("id", sa.UUID(), nullable=False),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
+        ),
+        sa.CheckConstraint(
+            "source_person_id <> target_person_id",
+            name=op.f("ck_person_relations_no_self_relation"),
+        ),
+        sa.CheckConstraint("weight > 0", name=op.f("ck_person_relations_weight_positive")),
+        sa.ForeignKeyConstraint(
+            ["project_id", "factoid_id"],
+            ["factoids.project_id", "factoids.id"],
+            name="fk_person_relations_project_factoid",
+            ondelete="RESTRICT",
+            initially="DEFERRED",
+            deferrable=True,
+        ),
+        sa.ForeignKeyConstraint(
+            ["project_id", "source_person_id"],
+            ["persons.project_id", "persons.id"],
+            name="fk_person_relations_project_source",
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["project_id", "target_person_id"],
+            ["persons.project_id", "persons.id"],
+            name="fk_person_relations_project_target",
+            ondelete="CASCADE",
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_person_relations")),
     )
     op.create_index(
@@ -1123,7 +1382,49 @@ def downgrade() -> None:
         sa.Column("project_id", sa.UUID(), nullable=False),
         sa.Column("factoid_id", sa.UUID(), nullable=False),
         sa.Column("document_id", sa.UUID(), nullable=False),
+        sa.Column("chunk_id", sa.UUID(), nullable=True),
+        sa.Column("quote_text", sa.Text(), nullable=False),
+        sa.Column("char_start", sa.Integer(), nullable=False),
+        sa.Column("char_end", sa.Integer(), nullable=False),
+        sa.Column("edit_distance", sa.Integer(), nullable=False),
+        sa.Column("similarity", sa.Double(), nullable=False),
         sa.Column("id", sa.UUID(), nullable=False),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
+        ),
+        sa.CheckConstraint(
+            "char_start >= 0 AND char_end > char_start", name=op.f("ck_provenance_spans_valid_span")
+        ),
+        sa.CheckConstraint(
+            "edit_distance >= 0", name=op.f("ck_provenance_spans_edit_distance_non_negative")
+        ),
+        sa.CheckConstraint(
+            "similarity >= 0 AND similarity <= 1",
+            name=op.f("ck_provenance_spans_similarity_unit_interval"),
+        ),
+        sa.ForeignKeyConstraint(
+            ["project_id", "chunk_id"],
+            ["document_chunks.project_id", "document_chunks.id"],
+            name="fk_provenance_spans_project_chunk",
+            ondelete="RESTRICT",
+            initially="DEFERRED",
+            deferrable=True,
+        ),
+        sa.ForeignKeyConstraint(
+            ["project_id", "document_id"],
+            ["documents.project_id", "documents.id"],
+            name="fk_provenance_spans_project_document",
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["project_id", "factoid_id"],
+            ["factoids.project_id", "factoids.id"],
+            name="fk_provenance_spans_project_factoid",
+            ondelete="CASCADE",
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_provenance_spans")),
     )
     op.create_index(

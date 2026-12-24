@@ -100,6 +100,7 @@ jobs:
       DB__HOST: 127.0.0.1
       DB__PORT: "5432"
       DB__NAME: prosopography_test
+      SECURITY__JWT_SECRET_KEY: ci-ephemeral-test-jwt-secret-key-min-32-bytes
 
     steps:
       - name: Checkout repository

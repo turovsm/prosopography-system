@@ -1,13 +1,23 @@
 import pytest
 from httpx import ASGITransport, AsyncClient
+from pydantic import SecretStr
 
 from app.application.use_cases.health import HealthCheckUseCase
-from app.core.config import Settings
+from app.core.config import SecuritySettings, Settings
 from app.core.container import AppContainer
 from app.domain.exceptions import NotFoundError
 from app.domain.ports.health import ComponentHealth, HealthProbePort, HealthStatus
 from app.integrations.cpp_core.health import CppCoreHealthProbe
 from app.main import create_app
+
+
+def _test_settings() -> Settings:
+    return Settings(
+        _env_file=None,
+        security=SecuritySettings(
+            jwt_secret_key=SecretStr("health-test-jwt-secret-key-at-least-32-bytes")
+        ),
+    )
 
 
 class _StaticProbe:
@@ -38,7 +48,7 @@ class _StubContainer(AppContainer):
 
 @pytest.mark.asyncio
 async def test_health_endpoint_returns_200_with_real_cpp_probe() -> None:
-    settings = Settings(_env_file=None)
+    settings = _test_settings()
     container = _StubContainer(
         settings,
         probes=(
@@ -62,7 +72,7 @@ async def test_health_endpoint_returns_200_with_real_cpp_probe() -> None:
 
 @pytest.mark.asyncio
 async def test_health_endpoint_returns_503_when_degraded() -> None:
-    settings = Settings(_env_file=None)
+    settings = _test_settings()
     container = _StubContainer(
         settings,
         probes=(
@@ -85,7 +95,7 @@ async def test_health_endpoint_returns_503_when_degraded() -> None:
 
 @pytest.mark.asyncio
 async def test_domain_exception_handler_maps_to_http_status() -> None:
-    settings = Settings(_env_file=None)
+    settings = _test_settings()
     container = _StubContainer(settings, probes=())
     app = create_app(settings=settings, container=container)
 

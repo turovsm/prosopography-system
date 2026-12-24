@@ -8,6 +8,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _MIN_RELATIVE_NAME_WEIGHT = 1e-9
 _MIN_JWT_SECRET_BYTES = 32
+_FORBIDDEN_JWT_SECRETS = frozenset(
+    {
+        "replace-with-secure-random-key-at-least-32-chars",
+        "change-me-in-production-min-32-chars",
+    }
+)
 
 
 def _format_url_host(host: str) -> str:
@@ -91,7 +97,7 @@ class RedisSettings(BaseModel):
 
 
 class SecuritySettings(BaseModel):
-    jwt_secret_key: SecretStr = SecretStr("replace-with-secure-random-key-at-least-32-chars")
+    jwt_secret_key: SecretStr = SecretStr("")
     jwt_algorithm: Literal["HS256", "HS384", "HS512"] = "HS256"
     jwt_issuer: str = "prosopography-api"
     jwt_audience: str = "prosopography-clients"
@@ -104,8 +110,12 @@ class SecuritySettings(BaseModel):
 
     @model_validator(mode="after")
     def validate_secret_strength(self) -> "SecuritySettings":
-        secret_bytes = self.jwt_secret_key.get_secret_value().encode("utf-8")
-        if len(secret_bytes) < _MIN_JWT_SECRET_BYTES:
+        raw_secret = self.jwt_secret_key.get_secret_value().strip()
+        if not raw_secret:
+            raise ValueError("SECURITY__JWT_SECRET_KEY must be explicitly configured")
+        if raw_secret in _FORBIDDEN_JWT_SECRETS:
+            raise ValueError("SECURITY__JWT_SECRET_KEY must not use a shipped placeholder value")
+        if len(raw_secret.encode("utf-8")) < _MIN_JWT_SECRET_BYTES:
             raise ValueError(
                 f"SECURITY__JWT_SECRET_KEY must be at least {_MIN_JWT_SECRET_BYTES} UTF-8 bytes"
             )

@@ -158,7 +158,7 @@ class UpdateUserAdminUseCase:
                 )
 
         async with self._uow_factory() as uow:
-            user = await uow.users.get_by_id(data.target_user_id)
+            user = await uow.users.get_by_id_for_update(data.target_user_id)
             if user is None:
                 raise NotFoundError("User not found", code="user_not_found")
 
