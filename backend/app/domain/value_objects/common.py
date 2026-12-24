@@ -4,11 +4,10 @@ from enum import StrEnum
 from app.domain.exceptions import ValidationError
 
 
-class TenantRole(StrEnum):
-    OWNER = "owner"
-    EDITOR = "editor"
-    REVIEWER = "reviewer"
-    VIEWER = "viewer"
+class UserRole(StrEnum):
+    FREE = "free"
+    PRO = "pro"
+    ADMIN = "admin"
 
 
 class DocumentStatus(StrEnum):
@@ -17,27 +16,6 @@ class DocumentStatus(StrEnum):
     EXTRACTING = "extracting"
     COMPLETED = "completed"
     FAILED = "failed"
-
-
-class InstitutionType(StrEnum):
-    MILITARY = "military"
-    UNIVERSITY = "university"
-    MINISTRY = "ministry"
-    SOCIETY = "society"
-    CHURCH = "church"
-    OTHER = "other"
-
-
-class FactoidType(StrEnum):
-    BIRTH = "birth"
-    DEATH = "death"
-    EDUCATION = "education"
-    CAREER = "career"
-    MILITARY = "military"
-    FAMILY = "family"
-    SOCIAL_TIE = "social_tie"
-    RESIDENCE = "residence"
-    OTHER = "other"
 
 
 class ERDecision(StrEnum):

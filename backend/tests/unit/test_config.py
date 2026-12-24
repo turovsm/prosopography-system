@@ -3,8 +3,11 @@ from pydantic import ValidationError
 
 from app.core.config import EntityResolutionSettings, IngestionSettings, Settings
 
+_TEST_JWT_SECRET = "test-only-jwt-secret-key-at-least-32-bytes-long"
+
 
 def test_nested_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SECURITY__JWT_SECRET_KEY", _TEST_JWT_SECRET)
     monkeypatch.setenv("SERVER__PORT", "9123")
     monkeypatch.setenv("DB__USER", "custom_user")
     monkeypatch.setenv("DB__PASSWORD", "p@ss:word/1")
@@ -37,12 +40,14 @@ def test_config_invariants_reject_invalid_values() -> None:
 
 
 def test_empty_database_password_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SECURITY__JWT_SECRET_KEY", _TEST_JWT_SECRET)
     monkeypatch.setenv("DB__PASSWORD", "")
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
 
 
 def test_connection_urls_preserve_spaces_and_bracket_ipv6(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SECURITY__JWT_SECRET_KEY", _TEST_JWT_SECRET)
     monkeypatch.setenv("DB__USER", "user name")
     monkeypatch.setenv("DB__PASSWORD", "pass word")
     monkeypatch.setenv("DB__HOST", "::1")
@@ -64,3 +69,16 @@ def test_connection_urls_preserve_spaces_and_bracket_ipv6(monkeypatch: pytest.Mo
         bracketed.db.url
         == "postgresql+asyncpg://user%20name:pass%20word@[::1]:5432/my%20db%3Fv%3D1"
     )
+
+
+def test_missing_or_placeholder_jwt_secret_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SECURITY__JWT_SECRET_KEY", raising=False)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+    monkeypatch.setenv(
+        "SECURITY__JWT_SECRET_KEY",
+        "replace-with-secure-random-key-at-least-32-chars",
+    )
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)

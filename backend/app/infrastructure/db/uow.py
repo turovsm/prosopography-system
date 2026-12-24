@@ -3,11 +3,28 @@ from typing import Self
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.domain.ports.repositories import (
+    AuditLogRepositoryPort,
+    SchemaPresetRepositoryPort,
+    UserRepositoryPort,
+    WorkspaceRepositoryPort,
+)
+from app.infrastructure.db.repositories.identity import (
+    SqlAlchemyAuditLogRepository,
+    SqlAlchemySchemaPresetRepository,
+    SqlAlchemyUserRepository,
+    SqlAlchemyWorkspaceRepository,
+)
+
 
 class SqlAlchemyUnitOfWork:
     def __init__(self, sessionmaker: async_sessionmaker[AsyncSession]) -> None:
         self._sessionmaker = sessionmaker
         self._session: AsyncSession | None = None
+        self._users: SqlAlchemyUserRepository | None = None
+        self._workspaces: SqlAlchemyWorkspaceRepository | None = None
+        self._presets: SqlAlchemySchemaPresetRepository | None = None
+        self._audit_logs: SqlAlchemyAuditLogRepository | None = None
 
     @property
     def session(self) -> AsyncSession:
@@ -15,8 +32,36 @@ class SqlAlchemyUnitOfWork:
             raise RuntimeError("UnitOfWork session is not active; use 'async with uow:'")
         return self._session
 
+    @property
+    def users(self) -> UserRepositoryPort:
+        if self._users is None:
+            raise RuntimeError("UnitOfWork is not active; use 'async with uow:'")
+        return self._users
+
+    @property
+    def workspaces(self) -> WorkspaceRepositoryPort:
+        if self._workspaces is None:
+            raise RuntimeError("UnitOfWork is not active; use 'async with uow:'")
+        return self._workspaces
+
+    @property
+    def presets(self) -> SchemaPresetRepositoryPort:
+        if self._presets is None:
+            raise RuntimeError("UnitOfWork is not active; use 'async with uow:'")
+        return self._presets
+
+    @property
+    def audit_logs(self) -> AuditLogRepositoryPort:
+        if self._audit_logs is None:
+            raise RuntimeError("UnitOfWork is not active; use 'async with uow:'")
+        return self._audit_logs
+
     async def __aenter__(self) -> Self:
         self._session = self._sessionmaker()
+        self._users = SqlAlchemyUserRepository(self._session)
+        self._workspaces = SqlAlchemyWorkspaceRepository(self._session)
+        self._presets = SqlAlchemySchemaPresetRepository(self._session)
+        self._audit_logs = SqlAlchemyAuditLogRepository(self._session)
         return self
 
     async def __aexit__(
@@ -33,6 +78,10 @@ class SqlAlchemyUnitOfWork:
         finally:
             await self._session.close()
             self._session = None
+            self._users = None
+            self._workspaces = None
+            self._presets = None
+            self._audit_logs = None
 
     async def commit(self) -> None:
         await self.session.commit()

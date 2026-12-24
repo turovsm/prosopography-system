@@ -8,7 +8,7 @@ from app.domain.value_objects.common import DocumentStatus, TextSpan
 @dataclass(slots=True)
 class Document:
     id: UUID
-    project_id: UUID
+    workspace_id: UUID
     title: str
     mime_type: str
     content_sha256: str
@@ -26,7 +26,7 @@ class Document:
 @dataclass(slots=True)
 class DocumentChunk:
     id: UUID
-    project_id: UUID
+    workspace_id: UUID
     document_id: UUID
     chunk_index: int
     span: TextSpan

@@ -21,12 +21,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.domain.value_objects.common import (
-    ERCandidateStatus,
-    ERDecision,
-    FactoidType,
-    InstitutionType,
-)
+from app.domain.value_objects.common import ERCandidateStatus, ERDecision
 from app.infrastructure.db.base import Base
 from app.infrastructure.db.models.mixins import (
     CreatedAtMixin,
@@ -39,11 +34,11 @@ from app.infrastructure.db.models.mixins import (
 class PersonModel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "persons"
     __table_args__ = (
-        UniqueConstraint("project_id", "id", name="uq_persons_project_id_id"),
+        UniqueConstraint("workspace_id", "id", name="uq_persons_workspace_id_id"),
         ForeignKeyConstraint(
-            ["project_id", "merged_into_id"],
-            ["persons.project_id", "persons.id"],
-            name="fk_persons_project_merged_into",
+            ["workspace_id", "merged_into_id"],
+            ["persons.workspace_id", "persons.id"],
+            name="fk_persons_workspace_merged_into",
             ondelete="RESTRICT",
             deferrable=True,
             initially="DEFERRED",
@@ -57,14 +52,14 @@ class PersonModel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             name="death_year_order",
         ),
         CheckConstraint("merged_into_id IS NULL OR merged_into_id <> id", name="no_self_merge"),
-        Index("ix_persons_project_phonetic", "project_id", "surname_phonetic"),
-        Index("ix_persons_project_surname_norm", "project_id", "surname_normalized"),
-        Index("ix_persons_project_active", "project_id", "is_merged"),
+        Index("ix_persons_workspace_phonetic", "workspace_id", "surname_phonetic"),
+        Index("ix_persons_workspace_surname_norm", "workspace_id", "surname_normalized"),
+        Index("ix_persons_workspace_active", "workspace_id", "is_merged"),
     )
 
-    project_id: Mapped[uuid.UUID] = mapped_column(
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("projects.id", ondelete="CASCADE"),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
         nullable=False,
     )
     core_id: Mapped[int] = mapped_column(
@@ -82,6 +77,11 @@ class PersonModel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     birth_year_max: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
     death_year_min: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
     death_year_max: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    attributes_json: Mapped[dict[str, Any]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=dict,
+    )
     is_merged: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     merged_into_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
 
@@ -89,13 +89,15 @@ class PersonModel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 class InstitutionModel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "institutions"
     __table_args__ = (
-        UniqueConstraint("project_id", "id", name="uq_institutions_project_id_id"),
-        UniqueConstraint("project_id", "name_normalized", name="uq_institutions_project_name_norm"),
+        UniqueConstraint("workspace_id", "id", name="uq_institutions_workspace_id_id"),
+        UniqueConstraint(
+            "workspace_id", "name_normalized", name="uq_institutions_workspace_name_norm"
+        ),
     )
 
-    project_id: Mapped[uuid.UUID] = mapped_column(
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("projects.id", ondelete="CASCADE"),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
         nullable=False,
     )
     core_id: Mapped[int] = mapped_column(
@@ -106,11 +108,7 @@ class InstitutionModel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     name: Mapped[str] = mapped_column(String(300), nullable=False)
     name_normalized: Mapped[str] = mapped_column(String(300), nullable=False)
-    institution_type: Mapped[InstitutionType] = mapped_column(
-        pg_enum(InstitutionType, "institution_type_enum"),
-        nullable=False,
-        default=InstitutionType.OTHER,
-    )
+    institution_type: Mapped[str] = mapped_column(String(100), nullable=False, default="other")
     location: Mapped[str] = mapped_column(String(255), nullable=False, default="")
 
 
@@ -118,15 +116,15 @@ class AffiliationModel(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     __tablename__ = "affiliations"
     __table_args__ = (
         ForeignKeyConstraint(
-            ["project_id", "person_id"],
-            ["persons.project_id", "persons.id"],
-            name="fk_affiliations_project_person",
+            ["workspace_id", "person_id"],
+            ["persons.workspace_id", "persons.id"],
+            name="fk_affiliations_workspace_person",
             ondelete="CASCADE",
         ),
         ForeignKeyConstraint(
-            ["project_id", "institution_id"],
-            ["institutions.project_id", "institutions.id"],
-            name="fk_affiliations_project_institution",
+            ["workspace_id", "institution_id"],
+            ["institutions.workspace_id", "institutions.id"],
+            name="fk_affiliations_workspace_institution",
             ondelete="CASCADE",
         ),
         CheckConstraint(
@@ -134,11 +132,11 @@ class AffiliationModel(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
             name="year_order",
         ),
         CheckConstraint("weight > 0", name="weight_positive"),
-        Index("ix_affiliations_project_person", "project_id", "person_id"),
-        Index("ix_affiliations_project_institution", "project_id", "institution_id"),
+        Index("ix_affiliations_workspace_person", "workspace_id", "person_id"),
+        Index("ix_affiliations_workspace_institution", "workspace_id", "institution_id"),
     )
 
-    project_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     person_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     institution_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     role_title: Mapped[str] = mapped_column(String(255), nullable=False, default="")
@@ -150,25 +148,33 @@ class AffiliationModel(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
 class FactoidModel(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     __tablename__ = "factoids"
     __table_args__ = (
-        UniqueConstraint("project_id", "id", name="uq_factoids_project_id_id"),
+        UniqueConstraint("workspace_id", "id", name="uq_factoids_workspace_id_id"),
         ForeignKeyConstraint(
-            ["project_id", "document_id"],
-            ["documents.project_id", "documents.id"],
-            name="fk_factoids_project_document",
+            ["workspace_id", "document_id"],
+            ["documents.workspace_id", "documents.id"],
+            name="fk_factoids_workspace_document",
             ondelete="CASCADE",
         ),
         ForeignKeyConstraint(
-            ["project_id", "person_id"],
-            ["persons.project_id", "persons.id"],
-            name="fk_factoids_project_person",
+            ["workspace_id", "person_id"],
+            ["persons.workspace_id", "persons.id"],
+            name="fk_factoids_workspace_person",
             ondelete="RESTRICT",
             deferrable=True,
             initially="DEFERRED",
         ),
         ForeignKeyConstraint(
-            ["project_id", "institution_id"],
-            ["institutions.project_id", "institutions.id"],
-            name="fk_factoids_project_institution",
+            ["workspace_id", "original_person_id"],
+            ["persons.workspace_id", "persons.id"],
+            name="fk_factoids_workspace_original_person",
+            ondelete="RESTRICT",
+            deferrable=True,
+            initially="DEFERRED",
+        ),
+        ForeignKeyConstraint(
+            ["workspace_id", "institution_id"],
+            ["institutions.workspace_id", "institutions.id"],
+            name="fk_factoids_workspace_institution",
             ondelete="RESTRICT",
             deferrable=True,
             initially="DEFERRED",
@@ -178,18 +184,16 @@ class FactoidModel(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
             name="year_order",
         ),
         CheckConstraint("confidence >= 0 AND confidence <= 1", name="confidence_unit_interval"),
-        Index("ix_factoids_project_person", "project_id", "person_id"),
-        Index("ix_factoids_project_type", "project_id", "factoid_type"),
+        Index("ix_factoids_workspace_person", "workspace_id", "person_id"),
+        Index("ix_factoids_workspace_type", "workspace_id", "factoid_type"),
     )
 
-    project_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     person_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    original_person_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     institution_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
-    factoid_type: Mapped[FactoidType] = mapped_column(
-        pg_enum(FactoidType, "factoid_type_enum"),
-        nullable=False,
-    )
+    factoid_type: Mapped[str] = mapped_column(String(100), nullable=False)
     summary: Mapped[str] = mapped_column(Text, nullable=False)
     attributes_json: Mapped[dict[str, Any]] = mapped_column(
         JSONB,
@@ -205,21 +209,21 @@ class ProvenanceSpanModel(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     __tablename__ = "provenance_spans"
     __table_args__ = (
         ForeignKeyConstraint(
-            ["project_id", "factoid_id"],
-            ["factoids.project_id", "factoids.id"],
-            name="fk_provenance_spans_project_factoid",
+            ["workspace_id", "factoid_id"],
+            ["factoids.workspace_id", "factoids.id"],
+            name="fk_provenance_spans_workspace_factoid",
             ondelete="CASCADE",
         ),
         ForeignKeyConstraint(
-            ["project_id", "document_id"],
-            ["documents.project_id", "documents.id"],
-            name="fk_provenance_spans_project_document",
+            ["workspace_id", "document_id"],
+            ["documents.workspace_id", "documents.id"],
+            name="fk_provenance_spans_workspace_document",
             ondelete="CASCADE",
         ),
         ForeignKeyConstraint(
-            ["project_id", "chunk_id"],
-            ["document_chunks.project_id", "document_chunks.id"],
-            name="fk_provenance_spans_project_chunk",
+            ["workspace_id", "chunk_id"],
+            ["document_chunks.workspace_id", "document_chunks.id"],
+            name="fk_provenance_spans_workspace_chunk",
             ondelete="RESTRICT",
             deferrable=True,
             initially="DEFERRED",
@@ -227,11 +231,11 @@ class ProvenanceSpanModel(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         CheckConstraint("char_start >= 0 AND char_end > char_start", name="valid_span"),
         CheckConstraint("edit_distance >= 0", name="edit_distance_non_negative"),
         CheckConstraint("similarity >= 0 AND similarity <= 1", name="similarity_unit_interval"),
-        Index("ix_provenance_spans_project_factoid", "project_id", "factoid_id"),
-        Index("ix_provenance_spans_project_document", "project_id", "document_id"),
+        Index("ix_provenance_spans_workspace_factoid", "workspace_id", "factoid_id"),
+        Index("ix_provenance_spans_workspace_document", "workspace_id", "document_id"),
     )
 
-    project_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     factoid_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     chunk_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
@@ -246,32 +250,32 @@ class PersonRelationModel(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     __tablename__ = "person_relations"
     __table_args__ = (
         ForeignKeyConstraint(
-            ["project_id", "source_person_id"],
-            ["persons.project_id", "persons.id"],
-            name="fk_person_relations_project_source",
+            ["workspace_id", "source_person_id"],
+            ["persons.workspace_id", "persons.id"],
+            name="fk_person_relations_workspace_source",
             ondelete="CASCADE",
         ),
         ForeignKeyConstraint(
-            ["project_id", "target_person_id"],
-            ["persons.project_id", "persons.id"],
-            name="fk_person_relations_project_target",
+            ["workspace_id", "target_person_id"],
+            ["persons.workspace_id", "persons.id"],
+            name="fk_person_relations_workspace_target",
             ondelete="CASCADE",
         ),
         ForeignKeyConstraint(
-            ["project_id", "factoid_id"],
-            ["factoids.project_id", "factoids.id"],
-            name="fk_person_relations_project_factoid",
+            ["workspace_id", "factoid_id"],
+            ["factoids.workspace_id", "factoids.id"],
+            name="fk_person_relations_workspace_factoid",
             ondelete="RESTRICT",
             deferrable=True,
             initially="DEFERRED",
         ),
         CheckConstraint("source_person_id <> target_person_id", name="no_self_relation"),
         CheckConstraint("weight > 0", name="weight_positive"),
-        Index("ix_person_relations_project_source", "project_id", "source_person_id"),
-        Index("ix_person_relations_project_target", "project_id", "target_person_id"),
+        Index("ix_person_relations_workspace_source", "workspace_id", "source_person_id"),
+        Index("ix_person_relations_workspace_target", "workspace_id", "target_person_id"),
     )
 
-    project_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     source_person_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     target_person_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     relation_type: Mapped[str] = mapped_column(String(100), nullable=False)
@@ -282,22 +286,23 @@ class PersonRelationModel(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
 class ERCandidateModel(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     __tablename__ = "er_candidates"
     __table_args__ = (
+        UniqueConstraint("workspace_id", "id", name="uq_er_candidates_workspace_id_id"),
         UniqueConstraint(
-            "project_id",
+            "workspace_id",
             "left_person_id",
             "right_person_id",
-            name="uq_er_candidates_project_pair",
+            name="uq_er_candidates_workspace_pair",
         ),
         ForeignKeyConstraint(
-            ["project_id", "left_person_id"],
-            ["persons.project_id", "persons.id"],
-            name="fk_er_candidates_project_left_person",
+            ["workspace_id", "left_person_id"],
+            ["persons.workspace_id", "persons.id"],
+            name="fk_er_candidates_workspace_left_person",
             ondelete="CASCADE",
         ),
         ForeignKeyConstraint(
-            ["project_id", "right_person_id"],
-            ["persons.project_id", "persons.id"],
-            name="fk_er_candidates_project_right_person",
+            ["workspace_id", "right_person_id"],
+            ["persons.workspace_id", "persons.id"],
+            name="fk_er_candidates_workspace_right_person",
             ondelete="CASCADE",
         ),
         CheckConstraint("left_person_id < right_person_id", name="canonical_pair_order"),
@@ -311,10 +316,10 @@ class ERCandidateModel(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
             "context_score IS NULL OR (context_score >= 0 AND context_score <= 1)",
             name="context_score_unit_interval",
         ),
-        Index("ix_er_candidates_project_status", "project_id", "status"),
+        Index("ix_er_candidates_workspace_status", "workspace_id", "status"),
     )
 
-    project_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     left_person_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     right_person_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     total_score: Mapped[float] = mapped_column(Double, nullable=False)
@@ -338,18 +343,63 @@ class ERCandidateModel(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class PersonMergeEventModel(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    __tablename__ = "person_merge_events"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["workspace_id", "source_person_id"],
+            ["persons.workspace_id", "persons.id"],
+            name="fk_person_merge_events_workspace_source",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["workspace_id", "target_person_id"],
+            ["persons.workspace_id", "persons.id"],
+            name="fk_person_merge_events_workspace_target",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["workspace_id", "candidate_id"],
+            ["er_candidates.workspace_id", "er_candidates.id"],
+            name="fk_person_merge_events_workspace_candidate",
+            ondelete="RESTRICT",
+            deferrable=True,
+            initially="DEFERRED",
+        ),
+        CheckConstraint("source_person_id <> target_person_id", name="no_self_merge_event"),
+        Index("ix_person_merge_events_workspace_reverted", "workspace_id", "is_reverted"),
+    )
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    source_person_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    target_person_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    candidate_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    reassigned_refs_json: Mapped[dict[str, Any]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=dict,
+    )
+    performed_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    is_reverted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    reverted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class GraphSnapshotModel(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     __tablename__ = "graph_snapshots"
     __table_args__ = (
         CheckConstraint("node_count >= 0", name="node_count_non_negative"),
         CheckConstraint("edge_count >= 0", name="edge_count_non_negative"),
         CheckConstraint("num_communities >= 0", name="num_communities_non_negative"),
-        Index("ix_graph_snapshots_project_created", "project_id", "created_at"),
+        Index("ix_graph_snapshots_workspace_created", "workspace_id", "created_at"),
     )
 
-    project_id: Mapped[uuid.UUID] = mapped_column(
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("projects.id", ondelete="CASCADE"),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
         nullable=False,
     )
     node_count: Mapped[int] = mapped_column(Integer, nullable=False)

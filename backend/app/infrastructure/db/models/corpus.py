@@ -27,15 +27,15 @@ from app.infrastructure.db.models.mixins import (
 class DocumentModel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "documents"
     __table_args__ = (
-        UniqueConstraint("project_id", "id", name="uq_documents_project_id_id"),
-        UniqueConstraint("project_id", "content_sha256", name="uq_documents_project_sha256"),
+        UniqueConstraint("workspace_id", "id", name="uq_documents_workspace_id_id"),
+        UniqueConstraint("workspace_id", "content_sha256", name="uq_documents_workspace_sha256"),
         CheckConstraint("char_count >= 0", name="char_count_non_negative"),
-        Index("ix_documents_project_status", "project_id", "status"),
+        Index("ix_documents_workspace_status", "workspace_id", "status"),
     )
 
-    project_id: Mapped[uuid.UUID] = mapped_column(
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("projects.id", ondelete="CASCADE"),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
         nullable=False,
     )
     title: Mapped[str] = mapped_column(String(500), nullable=False)
@@ -61,19 +61,19 @@ class DocumentModel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 class DocumentChunkModel(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     __tablename__ = "document_chunks"
     __table_args__ = (
-        UniqueConstraint("project_id", "id", name="uq_document_chunks_project_id_id"),
+        UniqueConstraint("workspace_id", "id", name="uq_document_chunks_workspace_id_id"),
         UniqueConstraint("document_id", "chunk_index", name="uq_document_chunks_doc_idx"),
         ForeignKeyConstraint(
-            ["project_id", "document_id"],
-            ["documents.project_id", "documents.id"],
-            name="fk_document_chunks_project_document",
+            ["workspace_id", "document_id"],
+            ["documents.workspace_id", "documents.id"],
+            name="fk_document_chunks_workspace_document",
             ondelete="CASCADE",
         ),
         CheckConstraint("chunk_index >= 0", name="chunk_index_non_negative"),
         CheckConstraint("char_start >= 0 AND char_end > char_start", name="valid_span"),
     )
 
-    project_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     char_start: Mapped[int] = mapped_column(Integer, nullable=False)
