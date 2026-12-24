@@ -6,8 +6,6 @@ from uuid import UUID
 from app.domain.value_objects.common import (
     ERCandidateStatus,
     ERDecision,
-    FactoidType,
-    InstitutionType,
     TextSpan,
     YearRange,
 )
@@ -16,7 +14,7 @@ from app.domain.value_objects.common import (
 @dataclass(slots=True)
 class Person:
     id: UUID
-    project_id: UUID
+    workspace_id: UUID
     surname: str
     surname_normalized: str
     surname_phonetic: str
@@ -25,6 +23,7 @@ class Person:
     patronymic: str = ""
     birth: YearRange = field(default_factory=YearRange)
     death: YearRange = field(default_factory=YearRange)
+    attributes: dict[str, Any] = field(default_factory=dict)
     is_merged: bool = False
     merged_into_id: UUID | None = None
     created_at: datetime | None = None
@@ -34,11 +33,11 @@ class Person:
 @dataclass(slots=True)
 class Institution:
     id: UUID
-    project_id: UUID
+    workspace_id: UUID
     name: str
     name_normalized: str
     core_id: int | None = None
-    institution_type: InstitutionType = InstitutionType.OTHER
+    institution_type: str = "other"
     location: str = ""
     created_at: datetime | None = None
     updated_at: datetime | None = None
@@ -47,7 +46,7 @@ class Institution:
 @dataclass(slots=True)
 class Affiliation:
     id: UUID
-    project_id: UUID
+    workspace_id: UUID
     person_id: UUID
     institution_id: UUID
     role_title: str = ""
@@ -59,11 +58,12 @@ class Affiliation:
 @dataclass(slots=True)
 class Factoid:
     id: UUID
-    project_id: UUID
+    workspace_id: UUID
     document_id: UUID
-    factoid_type: FactoidType
+    factoid_type: str
     summary: str
     person_id: UUID | None = None
+    original_person_id: UUID | None = None
     institution_id: UUID | None = None
     attributes: dict[str, Any] = field(default_factory=dict)
     period: YearRange = field(default_factory=YearRange)
@@ -74,7 +74,7 @@ class Factoid:
 @dataclass(slots=True)
 class ProvenanceSpan:
     id: UUID
-    project_id: UUID
+    workspace_id: UUID
     factoid_id: UUID
     document_id: UUID
     quote_text: str
@@ -88,7 +88,7 @@ class ProvenanceSpan:
 @dataclass(slots=True)
 class PersonRelation:
     id: UUID
-    project_id: UUID
+    workspace_id: UUID
     source_person_id: UUID
     target_person_id: UUID
     relation_type: str
@@ -100,7 +100,7 @@ class PersonRelation:
 @dataclass(slots=True)
 class ERCandidate:
     id: UUID
-    project_id: UUID
+    workspace_id: UUID
     left_person_id: UUID
     right_person_id: UUID
     total_score: float
@@ -115,9 +115,23 @@ class ERCandidate:
 
 
 @dataclass(slots=True)
+class PersonMergeEvent:
+    id: UUID
+    workspace_id: UUID
+    source_person_id: UUID
+    target_person_id: UUID
+    candidate_id: UUID | None = None
+    reassigned_refs: dict[str, Any] = field(default_factory=dict)
+    performed_by: UUID | None = None
+    is_reverted: bool = False
+    reverted_at: datetime | None = None
+    created_at: datetime | None = None
+
+
+@dataclass(slots=True)
 class GraphSnapshot:
     id: UUID
-    project_id: UUID
+    workspace_id: UUID
     node_count: int
     edge_count: int
     num_communities: int

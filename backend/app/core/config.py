@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, SecretStr, computed_field, model_validato
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _MIN_RELATIVE_NAME_WEIGHT = 1e-9
+_MIN_JWT_SECRET_BYTES = 32
 
 
 def _format_url_host(host: str) -> str:
@@ -91,13 +92,31 @@ class RedisSettings(BaseModel):
 
 class SecuritySettings(BaseModel):
     jwt_secret_key: SecretStr = SecretStr("replace-with-secure-random-key-at-least-32-chars")
-    jwt_algorithm: str = "HS256"
+    jwt_algorithm: Literal["HS256", "HS384", "HS512"] = "HS256"
+    jwt_issuer: str = "prosopography-api"
+    jwt_audience: str = "prosopography-clients"
     access_token_expire_minutes: int = Field(default=60, ge=1)
     refresh_token_expire_minutes: int = Field(default=10080, ge=1)
     password_min_length: int = Field(default=10, ge=8, le=128)
     argon2_time_cost: int = Field(default=3, ge=1)
     argon2_memory_cost_kib: int = Field(default=65536, ge=8192)
     argon2_parallelism: int = Field(default=2, ge=1)
+
+    @model_validator(mode="after")
+    def validate_secret_strength(self) -> "SecuritySettings":
+        secret_bytes = self.jwt_secret_key.get_secret_value().encode("utf-8")
+        if len(secret_bytes) < _MIN_JWT_SECRET_BYTES:
+            raise ValueError(
+                f"SECURITY__JWT_SECRET_KEY must be at least {_MIN_JWT_SECRET_BYTES} UTF-8 bytes"
+            )
+        return self
+
+
+class QuotaSettings(BaseModel):
+    free_max_workspaces: int = Field(default=3, ge=1)
+    free_max_persons_per_workspace: int = Field(default=500, ge=1)
+    pro_max_workspaces: int = Field(default=0, ge=0)
+    pro_max_persons_per_workspace: int = Field(default=100000, ge=0)
 
 
 class CppCoreSettings(BaseModel):
@@ -183,6 +202,7 @@ class Settings(BaseSettings):
     db: DatabaseSettings = Field(default_factory=DatabaseSettings)
     redis: RedisSettings = Field(default_factory=RedisSettings)
     security: SecuritySettings = Field(default_factory=SecuritySettings)
+    quota: QuotaSettings = Field(default_factory=QuotaSettings)
     cpp: CppCoreSettings = Field(default_factory=CppCoreSettings)
     er: EntityResolutionSettings = Field(default_factory=EntityResolutionSettings)
     graph: GraphAnalyticsSettings = Field(default_factory=GraphAnalyticsSettings)

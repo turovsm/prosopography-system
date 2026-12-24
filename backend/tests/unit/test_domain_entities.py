@@ -9,7 +9,17 @@ from app.domain.exceptions import ValidationError
 from app.domain.value_objects.common import TextSpan, YearRange
 
 _FORBIDDEN_DOMAIN_IMPORTS = frozenset(
-    {"fastapi", "sqlalchemy", "pydantic", "redis", "prosopo_core", "alembic", "starlette"}
+    {
+        "fastapi",
+        "sqlalchemy",
+        "pydantic",
+        "redis",
+        "prosopo_core",
+        "alembic",
+        "starlette",
+        "jwt",
+        "argon2",
+    }
 )
 
 
@@ -37,7 +47,7 @@ def test_text_span_validation() -> None:
 def test_person_entity_defaults() -> None:
     person = Person(
         id=uuid4(),
-        project_id=uuid4(),
+        workspace_id=uuid4(),
         surname="Трубецкой",
         surname_normalized="трубецкой",
         surname_phonetic="TRUPICKA",

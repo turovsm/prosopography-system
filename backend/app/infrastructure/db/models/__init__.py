@@ -1,8 +1,9 @@
 from app.infrastructure.db.models.corpus import DocumentChunkModel, DocumentModel
 from app.infrastructure.db.models.identity import (
-    ProjectMembershipModel,
-    ProjectModel,
+    AuditLogModel,
+    SchemaPresetModel,
     UserModel,
+    WorkspaceModel,
 )
 from app.infrastructure.db.models.prosopography import (
     AffiliationModel,
@@ -10,6 +11,7 @@ from app.infrastructure.db.models.prosopography import (
     FactoidModel,
     GraphSnapshotModel,
     InstitutionModel,
+    PersonMergeEventModel,
     PersonModel,
     PersonRelationModel,
     ProvenanceSpanModel,
@@ -17,16 +19,18 @@ from app.infrastructure.db.models.prosopography import (
 
 __all__ = [
     "AffiliationModel",
+    "AuditLogModel",
     "DocumentChunkModel",
     "DocumentModel",
     "ERCandidateModel",
     "FactoidModel",
     "GraphSnapshotModel",
     "InstitutionModel",
+    "PersonMergeEventModel",
     "PersonModel",
     "PersonRelationModel",
-    "ProjectMembershipModel",
-    "ProjectModel",
     "ProvenanceSpanModel",
+    "SchemaPresetModel",
     "UserModel",
+    "WorkspaceModel",
 ]

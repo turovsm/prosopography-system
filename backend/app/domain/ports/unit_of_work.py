@@ -1,8 +1,27 @@
 from types import TracebackType
 from typing import Protocol, Self
 
+from app.domain.ports.repositories import (
+    AuditLogRepositoryPort,
+    SchemaPresetRepositoryPort,
+    UserRepositoryPort,
+    WorkspaceRepositoryPort,
+)
+
 
 class UnitOfWorkPort(Protocol):
+    @property
+    def users(self) -> UserRepositoryPort: ...
+
+    @property
+    def workspaces(self) -> WorkspaceRepositoryPort: ...
+
+    @property
+    def presets(self) -> SchemaPresetRepositoryPort: ...
+
+    @property
+    def audit_logs(self) -> AuditLogRepositoryPort: ...
+
     async def __aenter__(self) -> Self: ...
 
     async def __aexit__(

@@ -1,9 +1,33 @@
+from app.application.use_cases.auth import (
+    GetCurrentUserUseCase,
+    ListAuditLogsAdminUseCase,
+    ListUsersAdminUseCase,
+    LoginUserUseCase,
+    RefreshTokenUseCase,
+    RegisterUserUseCase,
+    UpdateUserAdminUseCase,
+)
 from app.application.use_cases.health import HealthCheckUseCase
+from app.application.use_cases.workspaces import (
+    AuthorizeWorkspaceAccessUseCase,
+    CreateSchemaPresetUseCase,
+    CreateWorkspaceUseCase,
+    DeleteSchemaPresetUseCase,
+    DeleteWorkspaceUseCase,
+    ListSchemaPresetsUseCase,
+    ListUserWorkspacesUseCase,
+    UpdateSchemaPresetUseCase,
+    UpdateWorkspaceUseCase,
+)
 from app.core.config import Settings
 from app.domain.ports.health import HealthProbePort
+from app.domain.ports.unit_of_work import UnitOfWorkPort
 from app.infrastructure.cache.redis import RedisClientManager, RedisHealthProbe
 from app.infrastructure.db.health import PostgresHealthProbe
 from app.infrastructure.db.session import DatabaseSessionManager
+from app.infrastructure.db.uow import SqlAlchemyUnitOfWork
+from app.infrastructure.security.jwt import JwtTokenProvider
+from app.infrastructure.security.password import Argon2PasswordHasher
 from app.integrations.cpp_core.health import CppCoreHealthProbe
 
 
@@ -14,6 +38,8 @@ class AppContainer:
         self.settings = settings
         self.db_manager = DatabaseSessionManager(settings.db)
         self.redis_manager = RedisClientManager(settings.redis)
+        self.password_hasher = Argon2PasswordHasher(settings.security)
+        self.token_provider = JwtTokenProvider(settings.security)
         self._health_probes: tuple[HealthProbePort, ...] = (
             PostgresHealthProbe(self.db_manager, settings.db),
             RedisHealthProbe(self.redis_manager, settings.redis),
@@ -28,8 +54,77 @@ class AppContainer:
         await self.redis_manager.close()
         await self.db_manager.close()
 
+    def create_uow(self) -> UnitOfWorkPort:
+        return SqlAlchemyUnitOfWork(self.db_manager.sessionmaker)
+
     def build_health_check_use_case(self) -> HealthCheckUseCase:
         return HealthCheckUseCase(
             probes=self._health_probes,
             app_version=self.settings.app.version,
         )
+
+    def build_register_user_use_case(self) -> RegisterUserUseCase:
+        return RegisterUserUseCase(
+            uow_factory=self.create_uow,
+            password_hasher=self.password_hasher,
+            password_min_length=self.settings.security.password_min_length,
+        )
+
+    def build_login_user_use_case(self) -> LoginUserUseCase:
+        return LoginUserUseCase(
+            uow_factory=self.create_uow,
+            password_hasher=self.password_hasher,
+            token_provider=self.token_provider,
+        )
+
+    def build_refresh_token_use_case(self) -> RefreshTokenUseCase:
+        return RefreshTokenUseCase(
+            uow_factory=self.create_uow,
+            token_provider=self.token_provider,
+        )
+
+    def build_get_current_user_use_case(self) -> GetCurrentUserUseCase:
+        return GetCurrentUserUseCase(
+            uow_factory=self.create_uow,
+            token_provider=self.token_provider,
+        )
+
+    def build_list_users_admin_use_case(self) -> ListUsersAdminUseCase:
+        return ListUsersAdminUseCase(uow_factory=self.create_uow)
+
+    def build_update_user_admin_use_case(self) -> UpdateUserAdminUseCase:
+        return UpdateUserAdminUseCase(uow_factory=self.create_uow)
+
+    def build_list_audit_logs_admin_use_case(self) -> ListAuditLogsAdminUseCase:
+        return ListAuditLogsAdminUseCase(uow_factory=self.create_uow)
+
+    def build_authorize_workspace_access_use_case(self) -> AuthorizeWorkspaceAccessUseCase:
+        return AuthorizeWorkspaceAccessUseCase(uow_factory=self.create_uow)
+
+    def build_create_workspace_use_case(self) -> CreateWorkspaceUseCase:
+        return CreateWorkspaceUseCase(
+            uow_factory=self.create_uow,
+            free_max_workspaces=self.settings.quota.free_max_workspaces,
+            pro_max_workspaces=self.settings.quota.pro_max_workspaces,
+        )
+
+    def build_list_user_workspaces_use_case(self) -> ListUserWorkspacesUseCase:
+        return ListUserWorkspacesUseCase(uow_factory=self.create_uow)
+
+    def build_update_workspace_use_case(self) -> UpdateWorkspaceUseCase:
+        return UpdateWorkspaceUseCase(uow_factory=self.create_uow)
+
+    def build_delete_workspace_use_case(self) -> DeleteWorkspaceUseCase:
+        return DeleteWorkspaceUseCase(uow_factory=self.create_uow)
+
+    def build_list_schema_presets_use_case(self) -> ListSchemaPresetsUseCase:
+        return ListSchemaPresetsUseCase(uow_factory=self.create_uow)
+
+    def build_create_schema_preset_use_case(self) -> CreateSchemaPresetUseCase:
+        return CreateSchemaPresetUseCase(uow_factory=self.create_uow)
+
+    def build_update_schema_preset_use_case(self) -> UpdateSchemaPresetUseCase:
+        return UpdateSchemaPresetUseCase(uow_factory=self.create_uow)
+
+    def build_delete_schema_preset_use_case(self) -> DeleteSchemaPresetUseCase:
+        return DeleteSchemaPresetUseCase(uow_factory=self.create_uow)
