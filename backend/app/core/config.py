@@ -1,6 +1,6 @@
 import ipaddress
 from functools import lru_cache
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import quote
 
 from pydantic import BaseModel, Field, SecretStr, computed_field, model_validator
@@ -176,8 +176,23 @@ class IngestionSettings(BaseModel):
     chunk_size_chars: int = Field(default=1800, ge=100)
     chunk_overlap_chars: int = Field(default=200, ge=0)
     max_upload_size_mb: int = Field(default=25, ge=1)
+    max_tabular_rows: int = Field(default=10000, ge=1)
+    max_tabular_cells: int = Field(default=250000, ge=1)
+    max_archive_uncompressed_mb: int = Field(default=100, ge=1)
+    max_archive_entry_mb: int = Field(default=50, ge=1)
+    default_chunking_strategy: Literal["auto", "paragraph", "sliding_window"] = "auto"
+    auto_min_paragraphs: int = Field(default=3, ge=1)
+    auto_max_median_paragraph_chars: int = Field(default=1200, ge=100)
+    auto_entry_header_min_ratio: float = Field(default=0.35, ge=0.0, le=1.0)
     allowed_mime_types: list[str] = Field(
-        default_factory=lambda: ["text/plain", "application/pdf", "text/markdown"]
+        default_factory=lambda: [
+            "text/plain",
+            "text/markdown",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "text/csv",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/json",
+        ]
     )
 
     @model_validator(mode="after")
@@ -188,14 +203,23 @@ class IngestionSettings(BaseModel):
 
 
 class LLMSettings(BaseModel):
+    provider_type: Literal["openai_compatible", "ollama_native"] = "openai_compatible"
+    guided_decoding_mode: Literal[
+        "json_schema",
+        "vllm_guided_json",
+        "ollama_format",
+        "json_object",
+    ] = "json_schema"
     base_url: str = "http://localhost:8001/v1"
-    api_key: SecretStr = SecretStr("not-required-for-local-vllm")
+    api_key: SecretStr = SecretStr("")
     model: str = "Qwen/Qwen2.5-7B-Instruct"
     timeout_seconds: float = Field(default=60.0, gt=0.0)
     max_retries: int = Field(default=3, ge=0)
     temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     max_tokens: int = Field(default=2048, ge=64)
     concurrency_limit: int = Field(default=2, ge=1)
+    extra_headers: dict[str, str] = Field(default_factory=dict)
+    extra_body: dict[str, Any] = Field(default_factory=dict)
 
 
 class Settings(BaseSettings):

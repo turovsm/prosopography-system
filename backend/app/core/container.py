@@ -7,6 +7,12 @@ from app.application.use_cases.auth import (
     RegisterUserUseCase,
     UpdateUserAdminUseCase,
 )
+from app.application.use_cases.documents import (
+    DeleteWorkspaceDocumentUseCase,
+    GetWorkspaceDocumentUseCase,
+    ListWorkspaceDocumentsUseCase,
+    UploadDocumentUseCase,
+)
 from app.application.use_cases.health import HealthCheckUseCase
 from app.application.use_cases.workspaces import (
     AuthorizeWorkspaceAccessUseCase,
@@ -22,13 +28,16 @@ from app.application.use_cases.workspaces import (
 from app.core.config import Settings
 from app.domain.ports.health import HealthProbePort
 from app.domain.ports.unit_of_work import UnitOfWorkPort
+from app.domain.services.chunking import ChunkingConfig
 from app.infrastructure.cache.redis import RedisClientManager, RedisHealthProbe
 from app.infrastructure.db.health import PostgresHealthProbe
 from app.infrastructure.db.session import DatabaseSessionManager
 from app.infrastructure.db.uow import SqlAlchemyUnitOfWork
+from app.infrastructure.parsers.document_parsers import CompositeDocumentParser
 from app.infrastructure.security.jwt import JwtTokenProvider
 from app.infrastructure.security.password import Argon2PasswordHasher
 from app.integrations.cpp_core.health import CppCoreHealthProbe
+from app.integrations.cpp_core.text_adapter import CppTextProcessorAdapter
 
 
 class AppContainer:
@@ -45,6 +54,16 @@ class AppContainer:
             RedisHealthProbe(self.redis_manager, settings.redis),
             CppCoreHealthProbe(),
         )
+        self.document_parser = CompositeDocumentParser(
+            allowed_mime_types=set(settings.ingestion.allowed_mime_types),
+            max_tabular_rows=settings.ingestion.max_tabular_rows,
+            max_tabular_cells=settings.ingestion.max_tabular_cells,
+            max_archive_uncompressed_bytes=settings.ingestion.max_archive_uncompressed_mb
+            * 1024
+            * 1024,
+            max_archive_entry_bytes=settings.ingestion.max_archive_entry_mb * 1024 * 1024,
+        )
+        self.cpp_text_processor = CppTextProcessorAdapter(settings.cpp)
 
     async def startup(self) -> None:
         self.db_manager.init()
@@ -128,3 +147,35 @@ class AppContainer:
 
     def build_delete_schema_preset_use_case(self) -> DeleteSchemaPresetUseCase:
         return DeleteSchemaPresetUseCase(uow_factory=self.create_uow)
+
+    def build_upload_document_use_case(self) -> UploadDocumentUseCase:
+        ing = self.settings.ingestion
+        effective_chunk_size = min(ing.chunk_size_chars, self.settings.cpp.max_chunk_chars)
+        if effective_chunk_size < ing.chunk_size_chars:
+            scaled_overlap = (
+                ing.chunk_overlap_chars * effective_chunk_size
+            ) // ing.chunk_size_chars
+            effective_overlap = min(scaled_overlap, effective_chunk_size // 2)
+        else:
+            effective_overlap = ing.chunk_overlap_chars
+        return UploadDocumentUseCase(
+            uow_factory=self.create_uow,
+            parser=self.document_parser,
+            max_upload_bytes=ing.max_upload_size_mb * 1024 * 1024,
+            chunking_config=ChunkingConfig(
+                chunk_size_chars=effective_chunk_size,
+                chunk_overlap_chars=effective_overlap,
+                auto_min_paragraphs=ing.auto_min_paragraphs,
+                auto_max_median_paragraph_chars=ing.auto_max_median_paragraph_chars,
+                auto_entry_header_min_ratio=ing.auto_entry_header_min_ratio,
+            ),
+        )
+
+    def build_list_workspace_documents_use_case(self) -> ListWorkspaceDocumentsUseCase:
+        return ListWorkspaceDocumentsUseCase(uow_factory=self.create_uow)
+
+    def build_get_workspace_document_use_case(self) -> GetWorkspaceDocumentUseCase:
+        return GetWorkspaceDocumentUseCase(uow_factory=self.create_uow)
+
+    def build_delete_workspace_document_use_case(self) -> DeleteWorkspaceDocumentUseCase:
+        return DeleteWorkspaceDocumentUseCase(uow_factory=self.create_uow)
