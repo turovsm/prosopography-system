@@ -1,4 +1,5 @@
 import io
+import zipfile
 
 import docx
 import openpyxl
@@ -135,6 +136,41 @@ def test_xlsx_enforces_scanned_cell_budget_and_archive_preflight() -> None:
             mime_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             filename="zip.xlsx",
         )
+
+
+def test_csv_duplicate_headers_json_cell_budget_and_unsupported_zip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parser = CompositeDocumentParser(
+        allowed_mime_types=_ALL_MIMES,
+        max_tabular_rows=100,
+        max_tabular_cells=5,
+    )
+
+    # Duplicate headers still charge raw field count (3 header + 3 data = 6 > 5)
+    dup_header_csv = b"a,a,a\n1,2,3\n"
+    with pytest.raises(ValidationError) as csv_exc:
+        parser.parse(dup_header_csv, mime_type="text/csv", filename="dup.csv")
+    assert csv_exc.value.code == "tabular_cell_limit_exceeded"
+
+    # All-dict JSON array exceeding max_tabular_cells (6 > 5)
+    wide_json = b'[{"a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 6}]'
+    with pytest.raises(ValidationError) as json_exc:
+        parser.parse(wide_json, mime_type="application/json", filename="wide.json")
+    assert json_exc.value.code == "tabular_cell_limit_exceeded"
+
+    # Unsupported ZIP extract version raises NotImplementedError -> ValidationError
+    def _raise_unsupported(*_args: object, **_kwargs: object) -> object:
+        raise NotImplementedError("zip file version 25.5")
+
+    monkeypatch.setattr(zipfile, "ZipFile", _raise_unsupported)
+    with pytest.raises(ValidationError) as zip_exc:
+        parser.parse(
+            b"PK\x03\x04fake",
+            mime_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            filename="unsupported.xlsx",
+        )
+    assert zip_exc.value.code == "invalid_xlsx"
 
 
 def test_cpp_text_adapter_enforces_budgets() -> None:

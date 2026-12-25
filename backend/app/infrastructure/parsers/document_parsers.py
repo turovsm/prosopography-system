@@ -129,7 +129,7 @@ class CompositeDocumentParser:
                         )
         except ValidationError:
             raise
-        except (zipfile.BadZipFile, OSError, ValueError) as exc:
+        except (zipfile.BadZipFile, NotImplementedError, OSError, ValueError) as exc:
             raise ValidationError("Invalid or corrupted archive file", code=invalid_code) from exc
 
     def _parse_docx(self, content: bytes, mime_type: str) -> ParsedDocument:
@@ -163,32 +163,45 @@ class CompositeDocumentParser:
             dialect = csv.excel
 
         try:
-            reader = csv.DictReader(io.StringIO(text), dialect=dialect)
-            if not reader.fieldnames:
+            reader = csv.reader(io.StringIO(text), dialect=dialect)
+            header_raw = next(reader, None)
+            if header_raw is None:
+                raise ValidationError("CSV file has no header row", code="invalid_csv")
+
+            scanned_cells = len(header_raw)
+            if scanned_cells > self._max_tabular_cells:
+                raise ValidationError(
+                    f"CSV scanned cell count exceeds INGESTION__MAX_TABULAR_CELLS "
+                    f"({self._max_tabular_cells})",
+                    code="tabular_cell_limit_exceeded",
+                )
+
+            headers = [col.strip() for col in header_raw]
+            if not any(headers):
                 raise ValidationError("CSV file has no header row", code="invalid_csv")
 
             rows: list[dict[str, str]] = []
-            scanned_cells = 0
-            for raw_row in reader:
-                if len(rows) >= self._max_tabular_rows:
-                    raise ValidationError(
-                        f"CSV row count exceeds INGESTION__MAX_TABULAR_ROWS "
-                        f"({self._max_tabular_rows})",
-                        code="tabular_row_limit_exceeded",
-                    )
-                scanned_cells += len(raw_row)
+            for raw_values in reader:
+                scanned_cells += max(len(raw_values), 1)
                 if scanned_cells > self._max_tabular_cells:
                     raise ValidationError(
                         f"CSV scanned cell count exceeds INGESTION__MAX_TABULAR_CELLS "
                         f"({self._max_tabular_cells})",
                         code="tabular_cell_limit_exceeded",
                     )
-                cleaned = {
-                    str(k).strip(): str(v).strip()
-                    for k, v in raw_row.items()
-                    if k is not None and v is not None and str(v).strip()
-                }
+                cleaned: dict[str, str] = {}
+                for header, val in zip(headers, raw_values, strict=False):
+                    if header:
+                        text_val = val.strip()
+                        if text_val:
+                            cleaned[header] = text_val
                 if cleaned:
+                    if len(rows) >= self._max_tabular_rows:
+                        raise ValidationError(
+                            f"CSV row count exceeds INGESTION__MAX_TABULAR_ROWS "
+                            f"({self._max_tabular_rows})",
+                            code="tabular_row_limit_exceeded",
+                        )
                     rows.append(cleaned)
         except ValidationError:
             raise
@@ -281,6 +294,13 @@ class CompositeDocumentParser:
                 )
             if not parsed or not all(isinstance(item, dict) for item in parsed):
                 return ParsedDocument(raw_text=raw, detected_mime_type=mime_type)
+            scanned_cells = sum(len(item) for item in parsed)
+            if scanned_cells > self._max_tabular_cells:
+                raise ValidationError(
+                    f"JSON scanned cell count exceeds INGESTION__MAX_TABULAR_CELLS "
+                    f"({self._max_tabular_cells})",
+                    code="tabular_cell_limit_exceeded",
+                )
             rows = [
                 {str(k).strip(): str(v).strip() for k, v in item.items() if v is not None}
                 for item in parsed
