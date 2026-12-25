@@ -68,10 +68,23 @@ class SqlAlchemyDocumentRepository:
         try:
             await self._session.flush()
         except IntegrityError as exc:
-            raise ConflictError(
-                "A document with identical content already exists in this workspace",
-                code="duplicate_document",
-            ) from exc
+            orig = getattr(exc.orig, "__cause__", exc.orig)
+            constraint_name = getattr(orig, "constraint_name", None)
+            err_text = str(exc.orig)
+            if (
+                constraint_name == "uq_documents_workspace_sha256"
+                or "uq_documents_workspace_sha256" in err_text
+            ):
+                raise ConflictError(
+                    "A document with identical content already exists in this workspace",
+                    code="duplicate_document",
+                ) from exc
+            if (
+                constraint_name == "fk_documents_workspace_id_workspaces"
+                or "fk_documents_workspace_id_workspaces" in err_text
+            ):
+                raise NotFoundError("Workspace not found", code="workspace_not_found") from exc
+            raise
         await self._session.refresh(model)
         return document_to_domain(model)
 

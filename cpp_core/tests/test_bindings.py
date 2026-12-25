@@ -4,7 +4,10 @@ import prosopo_core as pc
 
 
 def test_text_norm_and_sellers_bindings() -> None:
-    assert pc.normalize_historical_ru("Ивановъ Петръ Сергѣевичъ") == "иванов петр сергеевич"
+    assert (
+        pc.normalize_historical_ru("Ивановъ Петръ Сергѣевичъ")
+        == "иванов петр сергеевич"
+    )
 
     mapped = pc.normalize_historical_ru_with_map("  Въ  Москвѣ  ")
     assert mapped.text == "в москве"
@@ -82,11 +85,17 @@ def test_graph_analytics_bindings() -> None:
         pc.WeightedEdge(u=3, v=4, weight=0.5),
     ]
     affiliations = [
-        pc.AffiliationRecord(person_id=1, institution_id=100, start_year=1815, end_year=1820),
-        pc.AffiliationRecord(person_id=2, institution_id=100, start_year=1818, end_year=1825),
+        pc.AffiliationRecord(
+            person_id=1, institution_id=100, start_year=1815, end_year=1820
+        ),
+        pc.AffiliationRecord(
+            person_id=2, institution_id=100, start_year=1818, end_year=1825
+        ),
     ]
 
-    graph = pc.build_csr_graph(edges, affiliations, pc.GraphBuildConfig(projection_weight=0.5))
+    graph = pc.build_csr_graph(
+        edges, affiliations, pc.GraphBuildConfig(projection_weight=0.5)
+    )
     assert graph.node_count == 6
     assert graph.edge_count == 7
 
@@ -99,4 +108,3 @@ def test_graph_analytics_bindings() -> None:
     assert analytics.betweenness[2] > analytics.betweenness[0]
     assert analytics.num_communities == 2
     assert analytics.modularity > 0.3
-

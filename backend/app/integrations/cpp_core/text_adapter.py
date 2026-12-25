@@ -13,23 +13,28 @@ class CppTextProcessorAdapter:
     def __init__(self, settings: CppCoreSettings) -> None:
         self._settings = settings
 
-    def normalize_historical_ru(self, text: str) -> str:
-        return str(prosopo_core.normalize_historical_ru(text))
-
-    def normalize_historical_ru_with_map(self, text: str) -> NormalizedTextWithMap:
+    def _check_chunk_budget(self, text: str) -> None:
         if len(text) > self._settings.max_chunk_chars:
             raise ValidationError(
                 f"Text length ({len(text)}) exceeds CPP__MAX_CHUNK_CHARS "
                 f"({self._settings.max_chunk_chars})",
                 code="cpp_chunk_budget_exceeded",
             )
+
+    def normalize_historical_ru(self, text: str) -> str:
+        self._check_chunk_budget(text)
+        return str(prosopo_core.normalize_historical_ru(text))
+
+    def normalize_historical_ru_with_map(self, text: str) -> NormalizedTextWithMap:
+        self._check_chunk_budget(text)
         result = prosopo_core.normalize_historical_ru_with_map(text)
         return NormalizedTextWithMap(
-            normalized=str(result.normalized),
-            offset_map=tuple(int(idx) for idx in result.offset_map),
+            normalized=str(result.text),
+            offset_map=tuple(int(idx) for idx in result.norm_to_orig),
         )
 
     def encode_phonetic_ru(self, text: str) -> str:
+        self._check_chunk_budget(text)
         return str(prosopo_core.phonetic_code_ru(text))
 
     def find_quotes_batch(
@@ -39,12 +44,7 @@ class CppTextProcessorAdapter:
         *,
         max_error_ratio: float | None = None,
     ) -> list[QuoteMatchResult]:
-        if len(chunk_text) > self._settings.max_chunk_chars:
-            raise ValidationError(
-                f"Chunk length ({len(chunk_text)}) exceeds CPP__MAX_CHUNK_CHARS "
-                f"({self._settings.max_chunk_chars})",
-                code="cpp_chunk_budget_exceeded",
-            )
+        self._check_chunk_budget(chunk_text)
         if len(quotes) > self._settings.max_quotes_per_batch:
             raise ValidationError(
                 f"Quote batch size ({len(quotes)}) exceeds CPP__MAX_QUOTES_PER_BATCH "

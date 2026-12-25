@@ -13,7 +13,7 @@ cpp_core/build
 cpp_core/cmake-build-*
 frontend/node_modules
 frontend/dist
-.env
-.env.*
+**/.env
+**/.env.*
 !.env.example
 *.log

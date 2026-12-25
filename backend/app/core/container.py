@@ -57,6 +57,11 @@ class AppContainer:
         self.document_parser = CompositeDocumentParser(
             allowed_mime_types=set(settings.ingestion.allowed_mime_types),
             max_tabular_rows=settings.ingestion.max_tabular_rows,
+            max_tabular_cells=settings.ingestion.max_tabular_cells,
+            max_archive_uncompressed_bytes=settings.ingestion.max_archive_uncompressed_mb
+            * 1024
+            * 1024,
+            max_archive_entry_bytes=settings.ingestion.max_archive_entry_mb * 1024 * 1024,
         )
         self.cpp_text_processor = CppTextProcessorAdapter(settings.cpp)
 
@@ -146,7 +151,13 @@ class AppContainer:
     def build_upload_document_use_case(self) -> UploadDocumentUseCase:
         ing = self.settings.ingestion
         effective_chunk_size = min(ing.chunk_size_chars, self.settings.cpp.max_chunk_chars)
-        effective_overlap = min(ing.chunk_overlap_chars, effective_chunk_size - 1)
+        if effective_chunk_size < ing.chunk_size_chars:
+            scaled_overlap = (
+                ing.chunk_overlap_chars * effective_chunk_size
+            ) // ing.chunk_size_chars
+            effective_overlap = min(scaled_overlap, effective_chunk_size // 2)
+        else:
+            effective_overlap = ing.chunk_overlap_chars
         return UploadDocumentUseCase(
             uow_factory=self.create_uow,
             parser=self.document_parser,

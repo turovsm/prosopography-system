@@ -15,6 +15,8 @@ from app.domain.ports.unit_of_work import UnitOfWorkPort
 from app.domain.services.chunking import ChunkingConfig, chunk_document_text
 from app.domain.value_objects.common import DocumentStatus
 
+_MAX_DOCUMENT_TITLE_CHARS = 500
+
 
 class UploadDocumentUseCase:
     def __init__(
@@ -55,6 +57,11 @@ class UploadDocumentUseCase:
         title = (data.title or Path(data.filename).stem or "Untitled Document").strip()
         if not title:
             title = "Untitled Document"
+        if len(title) > _MAX_DOCUMENT_TITLE_CHARS:
+            raise ValidationError(
+                f"Document title must not exceed {_MAX_DOCUMENT_TITLE_CHARS} characters",
+                code="title_too_long",
+            )
 
         chunking_result = chunk_document_text(
             raw_text,

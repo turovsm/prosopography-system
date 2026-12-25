@@ -76,15 +76,86 @@ def test_parse_docx_and_xlsx_and_csv_row_limit() -> None:
         parser.parse(csv_bytes, mime_type="text/csv", filename="too_many.csv")
 
 
+def test_docx_preserves_body_order_and_mixed_json_is_lossless() -> None:
+    parser = CompositeDocumentParser(allowed_mime_types=_ALL_MIMES, max_tabular_rows=10)
+
+    doc = docx.Document()
+    doc.add_paragraph("Параграф А")
+    table = doc.add_table(rows=1, cols=2)
+    table.cell(0, 0).text = "Таблица Б1"
+    table.cell(0, 1).text = "Таблица Б2"
+    doc.add_paragraph("Параграф В")
+    buf = io.BytesIO()
+    doc.save(buf)
+
+    parsed_docx = parser.parse(
+        buf.getvalue(),
+        mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        filename="ordered.docx",
+    )
+    assert parsed_docx.raw_text == "Параграф А\n\nТаблица Б1 | Таблица Б2\n\nПараграф В"
+
+    mixed_json = b'[{"name": "A"}, "B"]'
+    parsed_json = parser.parse(mixed_json, mime_type="application/json", filename="mixed.json")
+    assert parsed_json.tabular_rows is None
+    assert parsed_json.raw_text == '[{"name": "A"}, "B"]'
+
+
+def test_xlsx_enforces_scanned_cell_budget_and_archive_preflight() -> None:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.append(["a", "b", "c"])
+    ws.append(["1", "2", "3"])
+    ws.append(["4", "5", "6"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    xlsx_bytes = buf.getvalue()
+
+    tight_cells = CompositeDocumentParser(
+        allowed_mime_types=_ALL_MIMES,
+        max_tabular_rows=100,
+        max_tabular_cells=5,
+    )
+    with pytest.raises(ValidationError):
+        tight_cells.parse(
+            xlsx_bytes,
+            mime_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            filename="cells.xlsx",
+        )
+
+    tight_zip = CompositeDocumentParser(
+        allowed_mime_types=_ALL_MIMES,
+        max_tabular_rows=100,
+        max_archive_uncompressed_bytes=128,
+    )
+    with pytest.raises(ValidationError):
+        tight_zip.parse(
+            xlsx_bytes,
+            mime_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            filename="zip.xlsx",
+        )
+
+
 def test_cpp_text_adapter_enforces_budgets() -> None:
     adapter = CppTextProcessorAdapter(
         CppCoreSettings(max_chunk_chars=100, max_quote_chars=10, max_quotes_per_batch=2)
     )
     assert adapter.normalize_historical_ru("Петръ") == "петр"
 
+    mapped = adapter.normalize_historical_ru_with_map("Петръ")
+    assert mapped.normalized == "петр"
+    assert len(mapped.offset_map) == len(mapped.normalized)
+
     matches = adapter.find_quotes_batch("Волконский родился в 1788 году.", ["1788 году"])
     assert len(matches) == 1
     assert matches[0].found is True
+
+    with pytest.raises(ValidationError):
+        adapter.normalize_historical_ru("x" * 101)
+
+    with pytest.raises(ValidationError):
+        adapter.encode_phonetic_ru("x" * 101)
 
     with pytest.raises(ValidationError):
         adapter.find_quotes_batch("x" * 101, ["abc"])

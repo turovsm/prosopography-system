@@ -177,6 +177,9 @@ class IngestionSettings(BaseModel):
     chunk_overlap_chars: int = Field(default=200, ge=0)
     max_upload_size_mb: int = Field(default=25, ge=1)
     max_tabular_rows: int = Field(default=10000, ge=1)
+    max_tabular_cells: int = Field(default=250000, ge=1)
+    max_archive_uncompressed_mb: int = Field(default=100, ge=1)
+    max_archive_entry_mb: int = Field(default=50, ge=1)
     default_chunking_strategy: Literal["auto", "paragraph", "sliding_window"] = "auto"
     auto_min_paragraphs: int = Field(default=3, ge=1)
     auto_max_median_paragraph_chars: int = Field(default=1200, ge=100)

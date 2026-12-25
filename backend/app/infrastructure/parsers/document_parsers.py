@@ -1,10 +1,13 @@
 import csv
 import io
 import json
+import zipfile
 from pathlib import Path
 
 import docx
 import openpyxl
+from docx.table import Table
+from docx.text.paragraph import Paragraph
 
 from app.domain.exceptions import ValidationError
 from app.domain.ports.parsers import ParsedDocument
@@ -23,6 +26,10 @@ _DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.doc
 _CSV_MIME = "text/csv"
 _XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _JSON_MIME = "application/json"
+
+_DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
+_DEFAULT_MAX_ARCHIVE_ENTRY_BYTES = 50 * 1024 * 1024
+_DEFAULT_MAX_TABULAR_CELLS = 250_000
 
 
 def _decode_text_bytes(content: bytes) -> str:
@@ -57,9 +64,20 @@ def _rows_to_canonical_text(rows: list[dict[str, str]]) -> str:
 class CompositeDocumentParser:
     """Stateless parser registry supporting TXT, MD, DOCX, CSV, XLSX, and JSON."""
 
-    def __init__(self, *, allowed_mime_types: set[str], max_tabular_rows: int) -> None:
+    def __init__(
+        self,
+        *,
+        allowed_mime_types: set[str],
+        max_tabular_rows: int,
+        max_tabular_cells: int = _DEFAULT_MAX_TABULAR_CELLS,
+        max_archive_uncompressed_bytes: int = _DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES,
+        max_archive_entry_bytes: int = _DEFAULT_MAX_ARCHIVE_ENTRY_BYTES,
+    ) -> None:
         self._allowed_mime_types = frozenset(m.lower() for m in allowed_mime_types)
         self._max_tabular_rows = max_tabular_rows
+        self._max_tabular_cells = max_tabular_cells
+        self._max_archive_uncompressed_bytes = max_archive_uncompressed_bytes
+        self._max_archive_entry_bytes = max_archive_entry_bytes
 
     def supports(self, mime_type: str, filename: str) -> bool:
         resolved = _normalize_mime_type(mime_type, filename)
@@ -91,22 +109,48 @@ class CompositeDocumentParser:
             code="unsupported_mime_type",
         )
 
+    def _preflight_zip_archive(self, content: bytes, *, invalid_code: str) -> None:
+        try:
+            with zipfile.ZipFile(io.BytesIO(content)) as zf:
+                total_uncompressed = 0
+                for info in zf.infolist():
+                    if info.file_size > self._max_archive_entry_bytes:
+                        raise ValidationError(
+                            f"Archive entry exceeds maximum expanded size "
+                            f"({self._max_archive_entry_bytes} bytes)",
+                            code="archive_entry_too_large",
+                        )
+                    total_uncompressed += info.file_size
+                    if total_uncompressed > self._max_archive_uncompressed_bytes:
+                        raise ValidationError(
+                            f"Archive exceeds maximum expanded size "
+                            f"({self._max_archive_uncompressed_bytes} bytes)",
+                            code="archive_too_large",
+                        )
+        except ValidationError:
+            raise
+        except (zipfile.BadZipFile, OSError, ValueError) as exc:
+            raise ValidationError("Invalid or corrupted archive file", code=invalid_code) from exc
+
     def _parse_docx(self, content: bytes, mime_type: str) -> ParsedDocument:
+        self._preflight_zip_archive(content, invalid_code="invalid_docx")
         try:
             doc = docx.Document(io.BytesIO(content))
+            blocks: list[str] = []
+            for item in doc.iter_inner_content():
+                if isinstance(item, Paragraph):
+                    text = item.text.strip()
+                    if text:
+                        blocks.append(text)
+                elif isinstance(item, Table):
+                    for row in item.rows:
+                        cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+                        if cells:
+                            blocks.append(" | ".join(cells))
+        except ValidationError:
+            raise
         except Exception as exc:
             raise ValidationError("Invalid or corrupted DOCX file", code="invalid_docx") from exc
-
-        blocks: list[str] = []
-        for para in doc.paragraphs:
-            text = para.text.strip()
-            if text:
-                blocks.append(text)
-        for table in doc.tables:
-            for row in table.rows:
-                cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
-                if cells:
-                    blocks.append(" | ".join(cells))
 
         return ParsedDocument(raw_text="\n\n".join(blocks), detected_mime_type=mime_type)
 
@@ -118,24 +162,38 @@ class CompositeDocumentParser:
         except csv.Error:
             dialect = csv.excel
 
-        reader = csv.DictReader(io.StringIO(text), dialect=dialect)
-        if not reader.fieldnames:
-            raise ValidationError("CSV file has no header row", code="invalid_csv")
+        try:
+            reader = csv.DictReader(io.StringIO(text), dialect=dialect)
+            if not reader.fieldnames:
+                raise ValidationError("CSV file has no header row", code="invalid_csv")
 
-        rows: list[dict[str, str]] = []
-        for raw_row in reader:
-            if len(rows) >= self._max_tabular_rows:
-                raise ValidationError(
-                    f"CSV row count exceeds INGESTION__MAX_TABULAR_ROWS ({self._max_tabular_rows})",
-                    code="tabular_row_limit_exceeded",
-                )
-            cleaned = {
-                str(k).strip(): str(v).strip()
-                for k, v in raw_row.items()
-                if k is not None and v is not None and str(v).strip()
-            }
-            if cleaned:
-                rows.append(cleaned)
+            rows: list[dict[str, str]] = []
+            scanned_cells = 0
+            for raw_row in reader:
+                if len(rows) >= self._max_tabular_rows:
+                    raise ValidationError(
+                        f"CSV row count exceeds INGESTION__MAX_TABULAR_ROWS "
+                        f"({self._max_tabular_rows})",
+                        code="tabular_row_limit_exceeded",
+                    )
+                scanned_cells += len(raw_row)
+                if scanned_cells > self._max_tabular_cells:
+                    raise ValidationError(
+                        f"CSV scanned cell count exceeds INGESTION__MAX_TABULAR_CELLS "
+                        f"({self._max_tabular_cells})",
+                        code="tabular_cell_limit_exceeded",
+                    )
+                cleaned = {
+                    str(k).strip(): str(v).strip()
+                    for k, v in raw_row.items()
+                    if k is not None and v is not None and str(v).strip()
+                }
+                if cleaned:
+                    rows.append(cleaned)
+        except ValidationError:
+            raise
+        except csv.Error as exc:
+            raise ValidationError("Invalid or malformed CSV file", code="invalid_csv") from exc
 
         return ParsedDocument(
             raw_text=_rows_to_canonical_text(rows),
@@ -144,6 +202,7 @@ class CompositeDocumentParser:
         )
 
     def _parse_xlsx(self, content: bytes, mime_type: str) -> ParsedDocument:
+        self._preflight_zip_archive(content, invalid_code="invalid_xlsx")
         try:
             wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
         except Exception as exc:
@@ -158,12 +217,27 @@ class CompositeDocumentParser:
             if header_raw is None:
                 raise ValidationError("XLSX sheet is empty", code="invalid_xlsx")
 
+            scanned_cells = len(header_raw)
+            if scanned_cells > self._max_tabular_cells:
+                raise ValidationError(
+                    f"XLSX scanned cell count exceeds INGESTION__MAX_TABULAR_CELLS "
+                    f"({self._max_tabular_cells})",
+                    code="tabular_cell_limit_exceeded",
+                )
+
             headers = [str(col).strip() if col is not None else "" for col in header_raw]
             if not any(headers):
                 raise ValidationError("XLSX header row is empty", code="invalid_xlsx")
 
             rows: list[dict[str, str]] = []
             for raw_values in row_iter:
+                scanned_cells += max(len(raw_values), 1)
+                if scanned_cells > self._max_tabular_cells:
+                    raise ValidationError(
+                        f"XLSX scanned cell count exceeds INGESTION__MAX_TABULAR_CELLS "
+                        f"({self._max_tabular_cells})",
+                        code="tabular_cell_limit_exceeded",
+                    )
                 if len(rows) >= self._max_tabular_rows:
                     raise ValidationError(
                         f"XLSX row count exceeds INGESTION__MAX_TABULAR_ROWS "
@@ -178,6 +252,10 @@ class CompositeDocumentParser:
                             cleaned[header] = text_val
                 if cleaned:
                     rows.append(cleaned)
+        except ValidationError:
+            raise
+        except Exception as exc:
+            raise ValidationError("Invalid or corrupted XLSX file", code="invalid_xlsx") from exc
         finally:
             wb.close()
 
@@ -201,15 +279,16 @@ class CompositeDocumentParser:
                     f"({self._max_tabular_rows})",
                     code="tabular_row_limit_exceeded",
                 )
+            if not parsed or not all(isinstance(item, dict) for item in parsed):
+                return ParsedDocument(raw_text=raw, detected_mime_type=mime_type)
             rows = [
                 {str(k).strip(): str(v).strip() for k, v in item.items() if v is not None}
                 for item in parsed
-                if isinstance(item, dict)
             ]
             return ParsedDocument(
                 raw_text=_rows_to_canonical_text(rows) if rows else raw,
                 detected_mime_type=mime_type,
-                tabular_rows=tuple(rows) if rows else None,
+                tabular_rows=tuple(rows),
             )
 
         return ParsedDocument(raw_text=raw, detected_mime_type=mime_type)
