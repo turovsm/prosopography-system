@@ -1,0 +1,138 @@
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile, status
+
+from app.application.dto.documents import UploadDocumentInput
+from app.core.container import AppContainer
+from app.domain.entities.corpus import Document
+from app.domain.entities.identity import User, Workspace
+from app.domain.exceptions import ValidationError
+from app.domain.value_objects.common import ChunkingStrategy
+from app.presentation.api.dependencies import (
+    get_authorized_workspace,
+    get_container,
+    get_current_user,
+)
+from app.presentation.api.v1.schemas.documents import (
+    DocumentChunkResponseSchema,
+    DocumentDetailResponseSchema,
+    DocumentSummaryResponseSchema,
+    DocumentUploadResponseSchema,
+)
+
+router = APIRouter(prefix="/workspaces/{workspace_id}/documents", tags=["documents"])
+
+
+def _to_summary_schema(doc: Document) -> DocumentSummaryResponseSchema:
+    return DocumentSummaryResponseSchema(
+        id=doc.id,
+        workspace_id=doc.workspace_id,
+        title=doc.title,
+        source_citation=doc.source_citation,
+        publication_year=doc.publication_year,
+        mime_type=doc.mime_type,
+        content_sha256=doc.content_sha256,
+        char_count=doc.char_count,
+        status=doc.status,
+        error_message=doc.error_message,
+        created_by=doc.created_by,
+        created_at=doc.created_at,
+        updated_at=doc.updated_at,
+    )
+
+
+@router.post(
+    "",
+    response_model=DocumentUploadResponseSchema,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_document(
+    file: Annotated[UploadFile, File(...)],
+    workspace: Annotated[Workspace, Depends(get_authorized_workspace)],
+    current_user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    title: Annotated[str | None, Form(max_length=500)] = None,
+    source_citation: Annotated[str, Form(max_length=4000)] = "",
+    publication_year: Annotated[int | None, Form(ge=-3000, le=2100)] = None,
+    chunking_strategy: Annotated[ChunkingStrategy | None, Form()] = None,
+) -> DocumentUploadResponseSchema:
+    max_bytes = container.settings.ingestion.max_upload_size_mb * 1024 * 1024
+    content = await file.read(max_bytes + 1)
+    if len(content) > max_bytes:
+        raise ValidationError(
+            f"File exceeds maximum allowed upload size ({max_bytes} bytes)",
+            code="file_too_large",
+        )
+
+    effective_strategy = chunking_strategy or ChunkingStrategy(
+        container.settings.ingestion.default_chunking_strategy
+    )
+    use_case = container.build_upload_document_use_case()
+    result = await use_case.execute(
+        UploadDocumentInput(
+            workspace_id=workspace.id,
+            actor_user_id=current_user.id,
+            filename=file.filename or "upload.txt",
+            mime_type=file.content_type or "application/octet-stream",
+            content=content,
+            title=title,
+            source_citation=source_citation,
+            publication_year=publication_year,
+            chunking_strategy=effective_strategy,
+        )
+    )
+    doc = result.document
+    return DocumentUploadResponseSchema(
+        **_to_summary_schema(doc).model_dump(),
+        resolved_chunking_strategy=result.resolved_chunking_strategy,
+        chunk_count=result.chunk_count,
+        tabular_row_count=result.tabular_row_count,
+    )
+
+
+@router.get("", response_model=list[DocumentSummaryResponseSchema])
+async def list_documents(
+    workspace: Annotated[Workspace, Depends(get_authorized_workspace)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[DocumentSummaryResponseSchema]:
+    use_case = container.build_list_workspace_documents_use_case()
+    docs = await use_case.execute(workspace_id=workspace.id, limit=limit, offset=offset)
+    return [_to_summary_schema(doc) for doc in docs]
+
+
+@router.get("/{document_id}", response_model=DocumentDetailResponseSchema)
+async def get_document(
+    document_id: UUID,
+    workspace: Annotated[Workspace, Depends(get_authorized_workspace)],
+    container: Annotated[AppContainer, Depends(get_container)],
+) -> DocumentDetailResponseSchema:
+    use_case = container.build_get_workspace_document_use_case()
+    detail = await use_case.execute(workspace_id=workspace.id, document_id=document_id)
+    return DocumentDetailResponseSchema(
+        **_to_summary_schema(detail.document).model_dump(),
+        raw_text=detail.document.raw_text,
+        chunks=[
+            DocumentChunkResponseSchema(
+                id=chunk.id,
+                chunk_index=chunk.chunk_index,
+                char_start=chunk.span.char_start,
+                char_end=chunk.span.char_end,
+                text=chunk.text,
+            )
+            for chunk in detail.chunks
+        ],
+    )
+
+
+@router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_document(
+    document_id: UUID,
+    workspace: Annotated[Workspace, Depends(get_authorized_workspace)],
+    container: Annotated[AppContainer, Depends(get_container)],
+) -> Response:
+    use_case = container.build_delete_workspace_document_use_case()
+    await use_case.execute(workspace_id=workspace.id, document_id=document_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

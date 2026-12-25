@@ -1,7 +1,10 @@
+from collections.abc import Sequence
 from typing import Protocol
 from uuid import UUID
 
+from app.domain.entities.corpus import Document, DocumentChunk
 from app.domain.entities.identity import AuditLog, SchemaPreset, User, Workspace
+from app.domain.value_objects.common import DocumentStatus
 
 
 class UserRepositoryPort(Protocol):
@@ -52,3 +55,39 @@ class AuditLogRepositoryPort(Protocol):
     async def add(self, entry: AuditLog) -> AuditLog: ...
 
     async def list_recent(self, *, limit: int, offset: int) -> list[AuditLog]: ...
+
+
+class DocumentRepositoryPort(Protocol):
+    async def get_by_id(self, workspace_id: UUID, document_id: UUID) -> Document | None: ...
+
+    async def get_by_sha256(self, workspace_id: UUID, content_sha256: str) -> Document | None: ...
+
+    async def list_for_workspace(
+        self,
+        workspace_id: UUID,
+        *,
+        limit: int,
+        offset: int,
+    ) -> list[Document]: ...
+
+    async def add(self, document: Document) -> Document: ...
+
+    async def update_status(
+        self,
+        workspace_id: UUID,
+        document_id: UUID,
+        *,
+        status: DocumentStatus,
+        error_message: str | None = None,
+    ) -> Document: ...
+
+    async def delete(self, workspace_id: UUID, document_id: UUID) -> None: ...
+
+    async def replace_chunks(
+        self,
+        workspace_id: UUID,
+        document_id: UUID,
+        chunks: Sequence[DocumentChunk],
+    ) -> list[DocumentChunk]: ...
+
+    async def list_chunks(self, workspace_id: UUID, document_id: UUID) -> list[DocumentChunk]: ...
