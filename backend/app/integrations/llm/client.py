@@ -1,9 +1,11 @@
 import asyncio
 import json
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -23,6 +25,7 @@ from app.domain.services.schema_builder import ExtractionSchemaSpec, build_extra
 _RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 _PROTECTED_BODY_KEYS = frozenset({"model", "messages", "stream"})
+_CREDENTIAL_HEADER_TOKENS = ("auth", "token", "secret", "key", "cookie", "credential")
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +46,27 @@ class _ResolvedLLMConfig:
     extra_body: dict[str, Any]
 
 
+def _extract_origin(url: str) -> tuple[str, str, int | None]:
+    parsed = urlsplit(url.strip())
+    scheme = parsed.scheme.lower()
+    hostname = (parsed.hostname or "").lower()
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    if port is None:
+        if scheme == "http":
+            port = 80
+        elif scheme == "https":
+            port = 443
+    return scheme, hostname, port
+
+
+def _is_credential_header(header_name: str) -> bool:
+    lowered = header_name.strip().lower()
+    return any(token in lowered for token in _CREDENTIAL_HEADER_TOKENS)
+
+
 def _coerce_str(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
@@ -57,7 +81,7 @@ def _coerce_optional_int(value: Any) -> int | None:
         return None
     if isinstance(value, int):
         return value
-    if isinstance(value, float) and value.is_integer():
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
         return int(value)
     if isinstance(value, str):
         stripped = value.strip()
@@ -70,12 +94,17 @@ def _coerce_float(value: Any, *, default: float) -> float:
     if isinstance(value, bool) or value is None:
         return default
     if isinstance(value, (int, float)):
-        return float(value)
+        try:
+            converted = float(value)
+        except OverflowError:
+            return default
+        return converted if math.isfinite(converted) else default
     if isinstance(value, str):
         try:
-            return float(value.strip())
-        except ValueError:
+            converted = float(value.strip())
+        except (ValueError, OverflowError):
             return default
+        return converted if math.isfinite(converted) else default
     return default
 
 
@@ -111,6 +140,91 @@ def _strip_json_fences(raw_text: str) -> str:
     return stripped
 
 
+def _extract_person_attribute_schemas(spec: ExtractionSchemaSpec) -> Mapping[str, Any]:
+    root_props = spec.json_schema.get("properties")
+    if not isinstance(root_props, Mapping):
+        return {}
+    persons_schema = root_props.get("persons")
+    if not isinstance(persons_schema, Mapping):
+        return {}
+    person_items = persons_schema.get("items")
+    if not isinstance(person_items, Mapping):
+        return {}
+    person_props = person_items.get("properties")
+    if not isinstance(person_props, Mapping):
+        return {}
+    attrs_schema = person_props.get("attributes")
+    if not isinstance(attrs_schema, Mapping):
+        return {}
+    attr_props = attrs_schema.get("properties")
+    return attr_props if isinstance(attr_props, Mapping) else {}
+
+
+def _validate_attribute_value(value: Any, prop_schema: Any) -> Any:
+    if value is None or not isinstance(prop_schema, Mapping):
+        return None
+
+    target_schema: Mapping[str, Any] | None = None
+    any_of = prop_schema.get("anyOf")
+    if isinstance(any_of, list):
+        for branch in any_of:
+            if isinstance(branch, Mapping) and branch.get("type") != "null":
+                target_schema = branch
+                break
+    else:
+        target_schema = prop_schema
+
+    if target_schema is None:
+        return None
+
+    expected_type = target_schema.get("type")
+    if expected_type == "string":
+        if not isinstance(value, str):
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        enum_vals = target_schema.get("enum")
+        if isinstance(enum_vals, list) and cleaned not in enum_vals:
+            return None
+        return cleaned
+
+    if expected_type == "integer":
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+        return None
+
+    if expected_type == "number":
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            try:
+                numeric = float(value)
+            except OverflowError:
+                return None
+            return value if math.isfinite(numeric) else None
+        return None
+
+    if expected_type == "boolean":
+        return value if isinstance(value, bool) else None
+
+    return None
+
+
+def _sanitize_person_attributes(
+    raw: Any,
+    attr_schemas: Mapping[str, Any],
+) -> dict[str, Any]:
+    if not attr_schemas or not isinstance(raw, Mapping):
+        return {}
+    cleaned: dict[str, Any] = {}
+    for key, val in raw.items():
+        if not isinstance(key, str) or key not in attr_schemas:
+            continue
+        validated = _validate_attribute_value(val, attr_schemas[key])
+        if validated is not None:
+            cleaned[key] = validated
+    return cleaned
+
+
 def _sanitize_attributes(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, Mapping):
         return {}
@@ -122,8 +236,15 @@ def _sanitize_attributes(raw: Any) -> dict[str, Any]:
             text_val = val.strip()
             if text_val:
                 cleaned[key.strip()] = text_val
-        elif isinstance(val, (int, float, bool)):
+        elif isinstance(val, bool):
             cleaned[key.strip()] = val
+        elif isinstance(val, (int, float)):
+            try:
+                numeric = float(val)
+            except OverflowError:
+                continue
+            if math.isfinite(numeric):
+                cleaned[key.strip()] = val
     return cleaned
 
 
@@ -140,147 +261,150 @@ def _parse_extraction_payload(
     if not isinstance(data, Mapping):
         raise ValueError("LLM extraction root payload must be a JSON object")
 
+    required_fields = spec.json_schema.get("required")
+    if not isinstance(required_fields, list):
+        raise ValueError("Invalid compiled extraction schema: missing required fields")
+    for field_name in required_fields:
+        if not isinstance(field_name, str) or not isinstance(data.get(field_name), list):
+            raise ValueError(
+                f"LLM extraction payload missing or invalid array field: '{field_name}'"
+            )
+
     valid_factoid_types = set(spec.factoid_types)
     valid_inst_types = set(spec.institution_types)
     valid_rel_types = set(spec.relation_types)
+    person_attr_schemas = _extract_person_attribute_schemas(spec)
 
     persons: list[ExtractedPerson] = []
-    raw_persons = data.get("persons")
-    if isinstance(raw_persons, list):
-        for item in raw_persons:
-            if not isinstance(item, Mapping):
-                continue
-            surname = _coerce_str(item.get("surname"))
-            if not surname:
-                continue
-            b_min, b_max = _normalize_year_pair(
-                _coerce_optional_int(item.get("birth_year_min")),
-                _coerce_optional_int(item.get("birth_year_max")),
+    for item in data["persons"]:
+        if not isinstance(item, Mapping):
+            continue
+        surname = _coerce_str(item.get("surname"))
+        if not surname:
+            continue
+        b_min, b_max = _normalize_year_pair(
+            _coerce_optional_int(item.get("birth_year_min")),
+            _coerce_optional_int(item.get("birth_year_max")),
+        )
+        d_min, d_max = _normalize_year_pair(
+            _coerce_optional_int(item.get("death_year_min")),
+            _coerce_optional_int(item.get("death_year_max")),
+        )
+        persons.append(
+            ExtractedPerson(
+                surname=surname,
+                given_name=_coerce_str(item.get("given_name")),
+                patronymic=_coerce_str(item.get("patronymic")),
+                birth_year_min=b_min,
+                birth_year_max=b_max,
+                death_year_min=d_min,
+                death_year_max=d_max,
+                attributes=_sanitize_person_attributes(
+                    item.get("attributes"),
+                    person_attr_schemas,
+                ),
             )
-            d_min, d_max = _normalize_year_pair(
-                _coerce_optional_int(item.get("death_year_min")),
-                _coerce_optional_int(item.get("death_year_max")),
-            )
-            persons.append(
-                ExtractedPerson(
-                    surname=surname,
-                    given_name=_coerce_str(item.get("given_name")),
-                    patronymic=_coerce_str(item.get("patronymic")),
-                    birth_year_min=b_min,
-                    birth_year_max=b_max,
-                    death_year_min=d_min,
-                    death_year_max=d_max,
-                    attributes=_sanitize_attributes(item.get("attributes")),
-                )
-            )
+        )
 
     institutions: list[ExtractedInstitution] = []
-    raw_institutions = data.get("institutions")
-    if isinstance(raw_institutions, list):
-        for item in raw_institutions:
-            if not isinstance(item, Mapping):
-                continue
-            name = _coerce_str(item.get("name"))
-            if not name:
-                continue
-            inst_type = _coerce_str(item.get("institution_type")).lower()
-            if inst_type not in valid_inst_types:
-                inst_type = "other"
-            institutions.append(
-                ExtractedInstitution(
-                    name=name,
-                    institution_type=inst_type,
-                    location=_coerce_str(item.get("location")),
-                )
+    for item in data["institutions"]:
+        if not isinstance(item, Mapping):
+            continue
+        name = _coerce_str(item.get("name"))
+        if not name:
+            continue
+        inst_type = _coerce_str(item.get("institution_type")).lower()
+        if inst_type not in valid_inst_types:
+            inst_type = "other"
+        institutions.append(
+            ExtractedInstitution(
+                name=name,
+                institution_type=inst_type,
+                location=_coerce_str(item.get("location")),
             )
+        )
 
     affiliations: list[ExtractedAffiliation] = []
-    raw_affiliations = data.get("affiliations")
-    if isinstance(raw_affiliations, list):
-        for item in raw_affiliations:
-            if not isinstance(item, Mapping):
-                continue
-            p_surname = _coerce_str(item.get("person_surname"))
-            inst_name = _coerce_str(item.get("institution_name"))
-            if not p_surname or not inst_name:
-                continue
-            start_y, end_y = _normalize_year_pair(
-                _coerce_optional_int(item.get("start_year")),
-                _coerce_optional_int(item.get("end_year")),
+    for item in data["affiliations"]:
+        if not isinstance(item, Mapping):
+            continue
+        p_surname = _coerce_str(item.get("person_surname"))
+        inst_name = _coerce_str(item.get("institution_name"))
+        if not p_surname or not inst_name:
+            continue
+        start_y, end_y = _normalize_year_pair(
+            _coerce_optional_int(item.get("start_year")),
+            _coerce_optional_int(item.get("end_year")),
+        )
+        affiliations.append(
+            ExtractedAffiliation(
+                person_surname=p_surname,
+                person_given_name=_coerce_str(item.get("person_given_name")),
+                institution_name=inst_name,
+                role_title=_coerce_str(item.get("role_title")),
+                start_year=start_y,
+                end_year=end_y,
+                quote=_coerce_str(item.get("quote")),
             )
-            affiliations.append(
-                ExtractedAffiliation(
-                    person_surname=p_surname,
-                    person_given_name=_coerce_str(item.get("person_given_name")),
-                    institution_name=inst_name,
-                    role_title=_coerce_str(item.get("role_title")),
-                    start_year=start_y,
-                    end_year=end_y,
-                    quote=_coerce_str(item.get("quote")),
-                )
-            )
+        )
 
     factoids: list[ExtractedFactoid] = []
-    raw_factoids = data.get("factoids")
-    if isinstance(raw_factoids, list):
-        for item in raw_factoids:
-            if not isinstance(item, Mapping):
-                continue
-            summary = _coerce_str(item.get("summary"))
-            quote = _coerce_str(item.get("quote"))
-            if not summary or not quote:
-                continue
-            f_type = _coerce_str(item.get("factoid_type")).lower()
-            if f_type not in valid_factoid_types:
-                f_type = "other"
-            y_start, y_end = _normalize_year_pair(
-                _coerce_optional_int(item.get("year_start")),
-                _coerce_optional_int(item.get("year_end")),
+    for item in data["factoids"]:
+        if not isinstance(item, Mapping):
+            continue
+        summary = _coerce_str(item.get("summary"))
+        quote = _coerce_str(item.get("quote"))
+        if not summary or not quote:
+            continue
+        f_type = _coerce_str(item.get("factoid_type")).lower()
+        if f_type not in valid_factoid_types:
+            f_type = "other"
+        y_start, y_end = _normalize_year_pair(
+            _coerce_optional_int(item.get("year_start")),
+            _coerce_optional_int(item.get("year_end")),
+        )
+        confidence = _coerce_float(item.get("confidence"), default=1.0)
+        confidence = max(0.0, min(1.0, confidence))
+        factoids.append(
+            ExtractedFactoid(
+                factoid_type=f_type,
+                summary=summary,
+                quote=quote,
+                person_surname=_coerce_optional_str(item.get("person_surname")),
+                person_given_name=_coerce_str(item.get("person_given_name")),
+                institution_name=_coerce_optional_str(item.get("institution_name")),
+                year_start=y_start,
+                year_end=y_end,
+                confidence=confidence,
+                attributes=_sanitize_attributes(item.get("attributes")),
             )
-            confidence = _coerce_float(item.get("confidence"), default=1.0)
-            confidence = max(0.0, min(1.0, confidence))
-            factoids.append(
-                ExtractedFactoid(
-                    factoid_type=f_type,
-                    summary=summary,
-                    quote=quote,
-                    person_surname=_coerce_optional_str(item.get("person_surname")),
-                    person_given_name=_coerce_str(item.get("person_given_name")),
-                    institution_name=_coerce_optional_str(item.get("institution_name")),
-                    year_start=y_start,
-                    year_end=y_end,
-                    confidence=confidence,
-                    attributes=_sanitize_attributes(item.get("attributes")),
-                )
-            )
+        )
 
     relations: list[ExtractedRelation] = []
-    raw_relations = data.get("relations")
-    if isinstance(raw_relations, list):
-        for item in raw_relations:
-            if not isinstance(item, Mapping):
-                continue
-            src = _coerce_str(item.get("source_surname"))
-            tgt = _coerce_str(item.get("target_surname"))
-            if not src or not tgt:
-                continue
-            rel_type = _coerce_str(item.get("relation_type")).lower()
-            if rel_type not in valid_rel_types:
-                rel_type = "other"
-            weight = _coerce_float(item.get("weight"), default=1.0)
-            if weight <= 0.0:
-                weight = 1.0
-            relations.append(
-                ExtractedRelation(
-                    source_surname=src,
-                    source_given_name=_coerce_str(item.get("source_given_name")),
-                    target_surname=tgt,
-                    target_given_name=_coerce_str(item.get("target_given_name")),
-                    relation_type=rel_type,
-                    quote=_coerce_str(item.get("quote")),
-                    weight=weight,
-                )
+    for item in data["relations"]:
+        if not isinstance(item, Mapping):
+            continue
+        src = _coerce_str(item.get("source_surname"))
+        tgt = _coerce_str(item.get("target_surname"))
+        if not src or not tgt:
+            continue
+        rel_type = _coerce_str(item.get("relation_type")).lower()
+        if rel_type not in valid_rel_types:
+            rel_type = "other"
+        weight = _coerce_float(item.get("weight"), default=1.0)
+        if weight <= 0.0:
+            weight = 1.0
+        relations.append(
+            ExtractedRelation(
+                source_surname=src,
+                source_given_name=_coerce_str(item.get("source_given_name")),
+                target_surname=tgt,
+                target_given_name=_coerce_str(item.get("target_given_name")),
+                relation_type=rel_type,
+                quote=_coerce_str(item.get("quote")),
+                weight=weight,
             )
+        )
 
     return ChunkExtractionResult(
         persons=tuple(persons),
@@ -328,13 +452,31 @@ class UniversalLLMExtractor:
 
     def _resolve_config(self, overrides: LLMOverrideConfig | None) -> _ResolvedLLMConfig:
         base = self._settings
-        headers = dict(base.extra_headers)
+        resolved_base_url = (
+            overrides.base_url
+            if overrides is not None and overrides.base_url is not None
+            else base.base_url
+        )
+        same_origin = _extract_origin(resolved_base_url) == _extract_origin(base.base_url)
+
+        if same_origin:
+            headers = dict(base.extra_headers)
+        else:
+            headers = {k: v for k, v in base.extra_headers.items() if not _is_credential_header(k)}
+
         body = dict(base.extra_body)
         if overrides is not None:
             if overrides.extra_headers:
                 headers.update(overrides.extra_headers)
             if overrides.extra_body:
                 body.update(overrides.extra_body)
+
+        if overrides is not None and overrides.api_key is not None:
+            resolved_api_key = overrides.api_key
+        elif same_origin:
+            resolved_api_key = base.api_key.get_secret_value()
+        else:
+            resolved_api_key = ""
 
         provider = (
             overrides.provider_type
@@ -361,16 +503,8 @@ class UniversalLLMExtractor:
         return _ResolvedLLMConfig(
             provider_type=provider,
             guided_decoding_mode=mode,
-            base_url=(
-                overrides.base_url
-                if overrides is not None and overrides.base_url is not None
-                else base.base_url
-            ),
-            api_key=(
-                overrides.api_key
-                if overrides is not None and overrides.api_key is not None
-                else base.api_key.get_secret_value()
-            ),
+            base_url=resolved_base_url,
+            api_key=resolved_api_key,
             model=(
                 overrides.model
                 if overrides is not None and overrides.model is not None
