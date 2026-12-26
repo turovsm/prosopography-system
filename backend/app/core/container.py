@@ -38,6 +38,7 @@ from app.infrastructure.security.jwt import JwtTokenProvider
 from app.infrastructure.security.password import Argon2PasswordHasher
 from app.integrations.cpp_core.health import CppCoreHealthProbe
 from app.integrations.cpp_core.text_adapter import CppTextProcessorAdapter
+from app.integrations.llm.client import UniversalLLMExtractor
 
 
 class AppContainer:
@@ -64,12 +65,15 @@ class AppContainer:
             max_archive_entry_bytes=settings.ingestion.max_archive_entry_mb * 1024 * 1024,
         )
         self.cpp_text_processor = CppTextProcessorAdapter(settings.cpp)
+        self.llm_extractor = UniversalLLMExtractor(settings.llm)
 
     async def startup(self) -> None:
         self.db_manager.init()
         self.redis_manager.init()
+        self.llm_extractor.init()
 
     async def shutdown(self) -> None:
+        await self.llm_extractor.close()
         await self.redis_manager.close()
         await self.db_manager.close()
 

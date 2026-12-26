@@ -9,6 +9,7 @@ dependencies = [
     "asyncpg>=0.30",
     "email-validator>=2.2",
     "fastapi>=0.115",
+    "httpx>=0.28",
     "openpyxl>=3.1",
     "prosopo-core",
     "pydantic>=2.10",
@@ -23,7 +24,6 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "httpx>=0.28",
     "mypy>=1.14",
     "pytest>=8.3",
     "pytest-asyncio>=0.25",
@@ -72,10 +72,8 @@ module = [
 ]
 ignore_missing_imports = true
 
-
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-
