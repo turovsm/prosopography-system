@@ -4,6 +4,7 @@ from typing import Protocol, Self
 from app.domain.ports.repositories import (
     AuditLogRepositoryPort,
     DocumentRepositoryPort,
+    ProsopographyRepositoryPort,
     SchemaPresetRepositoryPort,
     UserRepositoryPort,
     WorkspaceRepositoryPort,
@@ -25,6 +26,9 @@ class UnitOfWorkPort(Protocol):
 
     @property
     def documents(self) -> DocumentRepositoryPort: ...
+
+    @property
+    def prosopography(self) -> ProsopographyRepositoryPort: ...
 
     async def __aenter__(self) -> Self: ...
 

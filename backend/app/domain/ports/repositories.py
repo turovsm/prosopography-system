@@ -4,6 +4,14 @@ from uuid import UUID
 
 from app.domain.entities.corpus import Document, DocumentChunk
 from app.domain.entities.identity import AuditLog, SchemaPreset, User, Workspace
+from app.domain.entities.prosopography import (
+    Affiliation,
+    Factoid,
+    Institution,
+    Person,
+    PersonRelation,
+    ProvenanceSpan,
+)
 from app.domain.value_objects.common import DocumentStatus
 
 
@@ -91,3 +99,34 @@ class DocumentRepositoryPort(Protocol):
     ) -> list[DocumentChunk]: ...
 
     async def list_chunks(self, workspace_id: UUID, document_id: UUID) -> list[DocumentChunk]: ...
+
+
+class ProsopographyRepositoryPort(Protocol):
+    async def count_active_persons(self, workspace_id: UUID) -> int: ...
+
+    async def add_person(self, person: Person) -> Person: ...
+
+    async def get_institution_by_normalized_name(
+        self,
+        workspace_id: UUID,
+        name_normalized: str,
+    ) -> Institution | None: ...
+
+    async def get_or_create_institution(self, institution: Institution) -> Institution: ...
+
+    async def add_affiliation(self, affiliation: Affiliation) -> Affiliation: ...
+
+    async def add_factoid(self, factoid: Factoid) -> Factoid: ...
+
+    async def add_provenance_spans(
+        self,
+        spans: Sequence[ProvenanceSpan],
+    ) -> list[ProvenanceSpan]: ...
+
+    async def add_relation(self, relation: PersonRelation) -> PersonRelation: ...
+
+    async def delete_document_extractions(
+        self,
+        workspace_id: UUID,
+        document_id: UUID,
+    ) -> None: ...
