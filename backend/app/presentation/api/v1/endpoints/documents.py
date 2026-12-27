@@ -4,6 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile, status
 
 from app.application.dto.documents import UploadDocumentInput
+from app.application.dto.extraction import ImportTabularDocumentInput
 from app.core.container import AppContainer
 from app.domain.entities.corpus import Document
 from app.domain.entities.identity import User, Workspace
@@ -19,6 +20,10 @@ from app.presentation.api.v1.schemas.documents import (
     DocumentDetailResponseSchema,
     DocumentSummaryResponseSchema,
     DocumentUploadResponseSchema,
+    EnqueueExtractionResponseSchema,
+    ExtractionSummaryResponseSchema,
+    ImportTabularDocumentResponseSchema,
+    TriggerExtractionRequestSchema,
 )
 
 router = APIRouter(prefix="/workspaces/{workspace_id}/documents", tags=["documents"])
@@ -91,6 +96,59 @@ async def upload_document(
     )
 
 
+@router.post(
+    "/import-tabular",
+    response_model=ImportTabularDocumentResponseSchema,
+    status_code=status.HTTP_201_CREATED,
+)
+async def import_tabular_document(
+    file: Annotated[UploadFile, File(...)],
+    workspace: Annotated[Workspace, Depends(get_authorized_workspace)],
+    current_user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    title: Annotated[str | None, Form(max_length=500)] = None,
+    source_citation: Annotated[str, Form(max_length=4000)] = "",
+    publication_year: Annotated[int | None, Form(ge=-3000, le=2100)] = None,
+) -> ImportTabularDocumentResponseSchema:
+    max_bytes = container.settings.ingestion.max_upload_size_mb * 1024 * 1024
+    content = await file.read(max_bytes + 1)
+    if len(content) > max_bytes:
+        raise ValidationError(
+            f"File exceeds maximum allowed upload size ({max_bytes} bytes)",
+            code="file_too_large",
+        )
+
+    use_case = container.build_import_tabular_document_use_case()
+    result = await use_case.execute(
+        ImportTabularDocumentInput(
+            workspace_id=workspace.id,
+            actor_user_id=current_user.id,
+            filename=file.filename or "dataset.csv",
+            mime_type=file.content_type or "application/octet-stream",
+            content=content,
+            title=title,
+            source_citation=source_citation,
+            publication_year=publication_year,
+        )
+    )
+    ext = result.extraction
+    return ImportTabularDocumentResponseSchema(
+        document=_to_summary_schema(result.document),
+        extraction=ExtractionSummaryResponseSchema(
+            document_id=ext.document_id,
+            status=ext.status,
+            persons_created=ext.persons_created,
+            institutions_linked=ext.institutions_linked,
+            affiliations_created=ext.affiliations_created,
+            factoids_created=ext.factoids_created,
+            provenance_spans_created=ext.provenance_spans_created,
+            relations_created=ext.relations_created,
+            chunks_processed=ext.chunks_processed,
+        ),
+        tabular_row_count=result.tabular_row_count,
+    )
+
+
 @router.get("", response_model=list[DocumentSummaryResponseSchema])
 async def list_documents(
     workspace: Annotated[Workspace, Depends(get_authorized_workspace)],
@@ -124,6 +182,34 @@ async def get_document(
             )
             for chunk in detail.chunks
         ],
+    )
+
+
+@router.post(
+    "/{document_id}/extract",
+    response_model=EnqueueExtractionResponseSchema,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def trigger_document_extraction(
+    document_id: UUID,
+    workspace: Annotated[Workspace, Depends(get_authorized_workspace)],
+    current_user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    body: TriggerExtractionRequestSchema | None = None,
+) -> EnqueueExtractionResponseSchema:
+    reprocess = body.reprocess if body is not None else False
+    use_case = container.build_enqueue_document_extraction_use_case()
+    queued = await use_case.execute(
+        workspace_id=workspace.id,
+        document_id=document_id,
+        actor=current_user,
+        reprocess=reprocess,
+    )
+    return EnqueueExtractionResponseSchema(
+        document_id=queued.document_id,
+        task_id=queued.task_id,
+        queue_name=queued.queue_name,
+        status=queued.status,
     )
 
 

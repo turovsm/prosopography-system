@@ -87,13 +87,17 @@ class RedisSettings(BaseModel):
     socket_connect_timeout_seconds: float = Field(default=5.0, gt=0.0)
     healthcheck_timeout_seconds: float = Field(default=2.0, gt=0.0)
 
-    @computed_field  # type: ignore[prop-decorator]
-    @property
-    def url(self) -> str:
+    def build_url(self, *, db: int | None = None) -> str:
         raw_pw = self.password.get_secret_value()
         auth = f":{quote(raw_pw, safe='')}@" if raw_pw else ""
         host = _format_url_host(self.host)
-        return f"redis://{auth}{host}:{self.port}/{self.db}"
+        target_db = self.db if db is None else db
+        return f"redis://{auth}{host}:{self.port}/{target_db}"
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def url(self) -> str:
+        return self.build_url()
 
 
 class SecuritySettings(BaseModel):
@@ -222,6 +226,30 @@ class LLMSettings(BaseModel):
     extra_body: dict[str, Any] = Field(default_factory=dict)
 
 
+class CelerySettings(BaseModel):
+    broker_db: int = Field(default=1, ge=0, le=15)
+    result_backend_db: int = Field(default=2, ge=0, le=15)
+    priority_queue: str = "ai_priority"
+    standard_queue: str = "ai_standard"
+    worker_concurrency: int = Field(default=2, ge=1, le=32)
+    worker_prefetch_multiplier: int = Field(default=1, ge=1, le=16)
+    task_soft_time_limit_seconds: int = Field(default=900, ge=30)
+    task_time_limit_seconds: int = Field(default=1200, ge=60)
+    inspect_timeout_seconds: float = Field(default=2.0, gt=0.0)
+
+    @model_validator(mode="after")
+    def validate_limits(self) -> "CelerySettings":
+        if self.task_soft_time_limit_seconds >= self.task_time_limit_seconds:
+            raise ValueError(
+                "task_soft_time_limit_seconds must be strictly less than task_time_limit_seconds"
+            )
+        if not self.priority_queue.strip() or not self.standard_queue.strip():
+            raise ValueError("Celery queue names must not be empty")
+        if self.priority_queue.strip() == self.standard_queue.strip():
+            raise ValueError("priority_queue and standard_queue must be distinct")
+        return self
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=(".env", "../.env"),
@@ -242,6 +270,7 @@ class Settings(BaseSettings):
     graph: GraphAnalyticsSettings = Field(default_factory=GraphAnalyticsSettings)
     ingestion: IngestionSettings = Field(default_factory=IngestionSettings)
     llm: LLMSettings = Field(default_factory=LLMSettings)
+    celery: CelerySettings = Field(default_factory=CelerySettings)
 
 
 @lru_cache(maxsize=1)

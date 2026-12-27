@@ -11,6 +11,7 @@ from app.presentation.api.v1.endpoints.auth import to_user_schema
 from app.presentation.api.v1.schemas.auth import (
     AdminUpdateUserRequestSchema,
     AuditLogResponseSchema,
+    QueueSnapshotResponseSchema,
     UserResponseSchema,
 )
 
@@ -70,4 +71,22 @@ async def list_audit_logs(
             created_at=entry.created_at,
         )
         for entry in logs
+    ]
+
+
+@router.get("/queues", response_model=list[QueueSnapshotResponseSchema])
+async def list_queues(
+    _admin: Annotated[User, Depends(require_admin)],
+    container: Annotated[AppContainer, Depends(get_container)],
+) -> list[QueueSnapshotResponseSchema]:
+    use_case = container.build_get_queue_stats_admin_use_case()
+    snapshots = await use_case.execute()
+    return [
+        QueueSnapshotResponseSchema(
+            queue_name=snap.queue_name,
+            pending_count=snap.pending_count,
+            active_workers=snap.active_workers,
+            active_tasks=snap.active_tasks,
+        )
+        for snap in snapshots
     ]
