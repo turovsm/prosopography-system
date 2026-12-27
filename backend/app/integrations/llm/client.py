@@ -48,10 +48,10 @@ class _ResolvedLLMConfig:
 
 def _extract_origin(url: str) -> tuple[str, str, int | None]:
     parsed = urlsplit(url.strip())
-    scheme = parsed.scheme.lower()
-    hostname = (parsed.hostname or "").lower()
+    scheme = str(parsed.scheme).lower()
+    hostname = str(parsed.hostname or "").lower()
     try:
-        port = parsed.port
+        port: int | None = parsed.port
     except ValueError:
         port = None
     if port is None:
@@ -528,8 +528,8 @@ class UniversalLLMExtractor:
             extra_body=body,
         )
 
+    @staticmethod
     def _build_request(
-        self,
         chunk_text: str,
         spec: ExtractionSchemaSpec,
         cfg: _ResolvedLLMConfig,

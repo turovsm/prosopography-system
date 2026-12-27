@@ -57,6 +57,7 @@ def affiliation_to_domain(model: AffiliationModel) -> Affiliation:
         workspace_id=model.workspace_id,
         person_id=model.person_id,
         institution_id=model.institution_id,
+        document_id=model.document_id,
         role_title=model.role_title,
         period=YearRange(min_year=model.start_year, max_year=model.end_year),
         weight=model.weight,

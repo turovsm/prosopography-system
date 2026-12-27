@@ -18,7 +18,7 @@ _ENTRY_HEADER_RE = re.compile(
     r")"
 )
 _LIFESPAN_NEAR_START_RE = re.compile(
-    r"(?:\(\s*(?:ок\.\s*)?\d{4}\s*[–—-]\s*(?:ок\.\s*)?\d{4}\s*\)|род\.\s*(?:в\s*)?\d{4})",
+    r"\(\s*(?:ок\.\s*)?\d{4}\s*[–—-]\s*(?:ок\.\s*)?\d{4}\s*\)|род\.\s*(?:в\s*)?\d{4}",
     re.IGNORECASE,
 )
 _SENTENCE_BOUNDARY_RE = re.compile(r"[.!?]\s+")

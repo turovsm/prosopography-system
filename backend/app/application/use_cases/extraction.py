@@ -1,9 +1,7 @@
 import asyncio
-import hashlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -13,7 +11,11 @@ from app.application.dto.extraction import (
     ImportTabularDocumentDTO,
     ImportTabularDocumentInput,
 )
-from app.domain.entities.corpus import Document, DocumentChunk
+from app.application.use_cases._document_helpers import (
+    persist_document_with_chunks,
+    validate_and_parse_upload,
+)
+from app.domain.entities.corpus import DocumentChunk
 from app.domain.entities.identity import User
 from app.domain.entities.prosopography import (
     Affiliation,
@@ -76,6 +78,13 @@ class _PersistenceCounters:
     factoids_created: int = 0
     provenance_spans_created: int = 0
     relations_created: int = 0
+
+
+@dataclass(slots=True)
+class ExtractionClaimRef:
+    """Mutable holder exposing the active claim token to out-of-band timeout handlers."""
+
+    token: datetime | None = None
 
 
 def _unanchored_match() -> QuoteMatchResult:
@@ -324,10 +333,7 @@ class _PersonRegistry:
                 return updated
             return existing
 
-        if (
-            self._max_persons > 0
-            and (self._existing_count + self.created_count) >= self._max_persons
-        ):
+        if 0 < self._max_persons <= (self._existing_count + self.created_count):
             raise ForbiddenError(
                 f"Workspace person quota exceeded ({self._max_persons})",
                 code="person_quota_exceeded",
@@ -373,6 +379,7 @@ async def _persist_extraction_unit(
     text_processor: TextProcessorPort,
     person_registry: _PersonRegistry,
     institution_cache: dict[str, Institution],
+    touched_person_ids: set[UUID],
     counters: _PersistenceCounters,
 ) -> None:
     async def _get_or_create_inst(
@@ -405,13 +412,19 @@ async def _persist_extraction_unit(
 
     # 1. Persons
     for p in extraction.persons:
-        await person_registry.get_or_create(uow, p)
+        persisted_person = await person_registry.get_or_create(uow, p)
+        if persisted_person is not None:
+            touched_person_ids.add(persisted_person.id)
 
     # 2. Institutions
-    for inst in extraction.institutions:
-        await _get_or_create_inst(inst.name, inst.institution_type, inst.location)
+    for inst_item in extraction.institutions:
+        await _get_or_create_inst(
+            inst_item.name,
+            inst_item.institution_type,
+            inst_item.location,
+        )
 
-    # 3. Affiliations
+    # 3. Affiliations (document-owned)
     for aff in extraction.affiliations:
         person = person_registry.lookup(
             aff.person_surname,
@@ -430,12 +443,14 @@ async def _persist_extraction_unit(
         institution = await _get_or_create_inst(aff.institution_name)
         if person is None or institution is None:
             continue
+        touched_person_ids.add(person.id)
         await uow.prosopography.add_affiliation(
             Affiliation(
                 id=uuid4(),
                 workspace_id=workspace_id,
                 person_id=person.id,
                 institution_id=institution.id,
+                document_id=document_id,
                 role_title=aff.role_title.strip()[:_MAX_ROLE_TITLE_CHARS],
                 period=YearRange(min_year=aff.start_year, max_year=aff.end_year),
                 weight=1.0,
@@ -460,6 +475,8 @@ async def _persist_extraction_unit(
                     patronymic=factoid_item.person_patronymic,
                 ),
             )
+        if person is not None:
+            touched_person_ids.add(person.id)
         institution = (
             await _get_or_create_inst(factoid_item.institution_name)
             if factoid_item.institution_name
@@ -536,6 +553,8 @@ async def _persist_extraction_unit(
             )
         if src is None or tgt is None or src.id == tgt.id:
             continue
+        touched_person_ids.add(src.id)
+        touched_person_ids.add(tgt.id)
 
         rel_type = rel.relation_type.strip()[:_MAX_TYPE_CHARS] or "other"
         backing_factoid = await uow.prosopography.add_factoid(
@@ -616,6 +635,7 @@ class ProcessDocumentExtractionUseCase:
         document_id: UUID,
         reprocess: bool = False,
         overrides: LLMOverrideConfig | None = None,
+        claim_ref: ExtractionClaimRef | None = None,
     ) -> ExtractionSummaryDTO:
         # Phase 1: Atomically lock & claim the document in a short transaction.
         async with self._uow_factory() as uow:
@@ -643,6 +663,8 @@ class ProcessDocumentExtractionUseCase:
             _document, claim_token = claimed
             chunks = await uow.documents.list_chunks(workspace_id, document_id)
             await uow.commit()
+            if claim_ref is not None:
+                claim_ref.token = claim_token
 
         # Phase 2: Perform slow LLM + Sellers matching outside any DB transaction.
         effective_overrides = overrides or _extract_workspace_llm_overrides(workspace.settings)
@@ -711,13 +733,13 @@ class ProcessDocumentExtractionUseCase:
                         code="extraction_claim_lost",
                     )
 
-                prior_persons: list[Person] = []
-                if reprocess:
-                    prior_persons = await uow.prosopography.list_persons_for_document(
-                        workspace_id,
-                        document_id,
-                    )
-                    await uow.prosopography.delete_document_extractions(workspace_id, document_id)
+                # Always seed previously linked persons and replace prior document-owned rows
+                # so retries after a failed reprocess stay idempotent even with reprocess=False.
+                prior_persons = await uow.prosopography.list_persons_for_document(
+                    workspace_id,
+                    document_id,
+                )
+                await uow.prosopography.delete_document_extractions(workspace_id, document_id)
 
                 max_persons = _resolve_max_persons_per_workspace(
                     owner,
@@ -734,6 +756,7 @@ class ProcessDocumentExtractionUseCase:
                     seed_persons=prior_persons,
                 )
                 institution_cache: dict[str, Institution] = {}
+                touched_person_ids: set[UUID] = set()
 
                 for item in anchored_chunks:
                     await _persist_extraction_unit(
@@ -747,9 +770,15 @@ class ProcessDocumentExtractionUseCase:
                         text_processor=self._text_processor,
                         person_registry=person_registry,
                         institution_cache=institution_cache,
+                        touched_person_ids=touched_person_ids,
                         counters=counters,
                     )
 
+                await uow.prosopography.link_document_persons(
+                    workspace_id,
+                    document_id,
+                    list(touched_person_ids),
+                )
                 counters.persons_created = person_registry.created_count
                 await uow.documents.update_status(
                     workspace_id,
@@ -809,50 +838,30 @@ class ImportTabularDocumentUseCase:
         self._pro_max_persons = pro_max_persons
 
     async def execute(self, data: ImportTabularDocumentInput) -> ImportTabularDocumentDTO:
-        if not data.content:
-            raise ValidationError("Uploaded file is empty", code="empty_document")
-        if len(data.content) > self._max_upload_bytes:
-            raise ValidationError(
-                f"File exceeds maximum allowed upload size ({self._max_upload_bytes} bytes)",
-                code="file_too_large",
-            )
-
-        parsed = self._parser.parse(
-            data.content,
+        prepared = validate_and_parse_upload(
+            content=data.content,
+            max_upload_bytes=self._max_upload_bytes,
+            parser=self._parser,
             mime_type=data.mime_type,
             filename=data.filename,
+            explicit_title=data.title,
+            default_title="Untitled Dataset",
         )
-        if parsed.tabular_rows is None or not parsed.tabular_rows:
+        tabular_rows = prepared.parsed.tabular_rows
+        if not tabular_rows:
             raise ValidationError(
                 "Uploaded file does not contain structured tabular records "
                 "(CSV, XLSX, or JSON array)",
                 code="not_tabular_document",
             )
 
-        raw_text = parsed.raw_text.replace("\r\n", "\n")
-        if not raw_text.strip():
-            raise ValidationError(
-                "Document contains no extractable text",
-                code="empty_document_text",
-            )
-
-        content_sha256 = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
-        title = (data.title or Path(data.filename).stem or "Untitled Dataset").strip()
-        if not title:
-            title = "Untitled Dataset"
-        if len(title) > _MAX_DOCUMENT_TITLE_CHARS:
-            raise ValidationError(
-                f"Document title must not exceed {_MAX_DOCUMENT_TITLE_CHARS} characters",
-                code="title_too_long",
-            )
-
+        raw_text = prepared.raw_text
         chunking_result = chunk_document_text(
             raw_text,
             strategy=ChunkingStrategy.PARAGRAPH,
             config=self._chunking_config,
         )
 
-        document_id = uuid4()
         counters = _PersistenceCounters()
 
         async with self._uow_factory() as uow:
@@ -864,46 +873,22 @@ class ImportTabularDocumentUseCase:
             if owner is None:
                 raise NotFoundError("Workspace owner not found", code="user_not_found")
 
-            if await uow.documents.get_by_sha256(data.workspace_id, content_sha256) is not None:
-                raise ConflictError(
-                    "A document with identical content already exists in this workspace",
-                    code="duplicate_document",
-                )
-
-            document = await uow.documents.add(
-                Document(
-                    id=document_id,
-                    workspace_id=data.workspace_id,
-                    title=title,
-                    source_citation=data.source_citation.strip(),
-                    publication_year=data.publication_year,
-                    mime_type=parsed.detected_mime_type,
-                    content_sha256=content_sha256,
-                    raw_text=raw_text,
-                    char_count=len(raw_text),
-                    status=DocumentStatus.COMPLETED,
-                    created_by=data.actor_user_id,
-                )
+            document, persisted_chunks = await persist_document_with_chunks(
+                uow=uow,
+                workspace_id=data.workspace_id,
+                actor_user_id=data.actor_user_id,
+                prepared=prepared,
+                source_citation=data.source_citation,
+                publication_year=data.publication_year,
+                status=DocumentStatus.COMPLETED,
+                chunks=chunking_result.chunks,
             )
-            chunk_entities = [
-                DocumentChunk(
-                    id=uuid4(),
-                    workspace_id=data.workspace_id,
-                    document_id=document.id,
-                    chunk_index=item.chunk_index,
-                    span=item.span,
-                    text=item.text,
-                )
-                for item in chunking_result.chunks
-            ]
-            await uow.documents.replace_chunks(data.workspace_id, document.id, chunk_entities)
 
             extraction = map_tabular_rows_to_extraction(
-                parsed.tabular_rows,
+                tabular_rows,
                 schema_config=workspace.schema_config,
             )
 
-            # Exact deterministic quote offsets in raw_text (edit_distance=0, similarity=1.0).
             factoid_matches: list[QuoteMatchResult] = []
             search_cursor = 0
             for factoid in extraction.factoids:
@@ -937,6 +922,7 @@ class ImportTabularDocumentUseCase:
                 existing_count=existing_persons,
             )
             institution_cache: dict[str, Institution] = {}
+            touched_person_ids: set[UUID] = set()
 
             await _persist_extraction_unit(
                 uow=uow,
@@ -949,7 +935,13 @@ class ImportTabularDocumentUseCase:
                 text_processor=self._text_processor,
                 person_registry=person_registry,
                 institution_cache=institution_cache,
+                touched_person_ids=touched_person_ids,
                 counters=counters,
+            )
+            await uow.prosopography.link_document_persons(
+                data.workspace_id,
+                document.id,
+                list(touched_person_ids),
             )
             counters.persons_created = person_registry.created_count
             await uow.commit()
@@ -963,12 +955,12 @@ class ImportTabularDocumentUseCase:
             factoids_created=counters.factoids_created,
             provenance_spans_created=counters.provenance_spans_created,
             relations_created=counters.relations_created,
-            chunks_processed=len(chunk_entities),
+            chunks_processed=len(persisted_chunks),
         )
         return ImportTabularDocumentDTO(
             document=document,
             extraction=summary,
-            tabular_row_count=len(parsed.tabular_rows),
+            tabular_row_count=len(tabular_rows),
         )
 
 
@@ -992,30 +984,18 @@ class EnqueueDocumentExtractionUseCase:
         reprocess: bool = False,
     ) -> EnqueueExtractionOutput:
         async with self._uow_factory() as uow:
-            document = await uow.documents.get_by_id(workspace_id, document_id)
-            if document is None:
-                raise NotFoundError("Document not found", code="document_not_found")
-            if document.status is DocumentStatus.COMPLETED and not reprocess:
-                raise ConflictError(
-                    "Document has already been extracted; pass reprocess=true to re-run",
-                    code="document_already_completed",
-                )
-            if document.status is DocumentStatus.EXTRACTING and not reprocess:
-                raise ConflictError(
-                    "Document extraction is already in progress",
-                    code="document_already_extracting",
-                )
             chunks = await uow.documents.list_chunks(workspace_id, document_id)
             if not chunks:
+                if await uow.documents.get_by_id(workspace_id, document_id) is None:
+                    raise NotFoundError("Document not found", code="document_not_found")
                 raise ValidationError(
                     "Document has no chunks available for extraction",
                     code="document_has_no_chunks",
                 )
-            await uow.documents.update_status(
+            await uow.documents.mark_pending_for_extraction(
                 workspace_id,
                 document_id,
-                status=DocumentStatus.PENDING,
-                error_message=None,
+                reprocess=reprocess,
             )
             await uow.commit()
 

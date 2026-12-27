@@ -75,13 +75,14 @@ class SqlAlchemyUnitOfWork:
         return self._prosopography
 
     async def __aenter__(self) -> Self:
-        self._session = self._sessionmaker()
-        self._users = SqlAlchemyUserRepository(self._session)
-        self._workspaces = SqlAlchemyWorkspaceRepository(self._session)
-        self._presets = SqlAlchemySchemaPresetRepository(self._session)
-        self._audit_logs = SqlAlchemyAuditLogRepository(self._session)
-        self._documents = SqlAlchemyDocumentRepository(self._session)
-        self._prosopography = SqlAlchemyProsopographyRepository(self._session)
+        session = self._sessionmaker()
+        self._session = session
+        self._users = SqlAlchemyUserRepository(session)
+        self._workspaces = SqlAlchemyWorkspaceRepository(session)
+        self._presets = SqlAlchemySchemaPresetRepository(session)
+        self._audit_logs = SqlAlchemyAuditLogRepository(session)
+        self._documents = SqlAlchemyDocumentRepository(session)
+        self._prosopography = SqlAlchemyProsopographyRepository(session)
         return self
 
     async def __aexit__(

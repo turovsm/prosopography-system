@@ -78,21 +78,22 @@ def test_tabular_mapper_alias_precedence_and_crlf_normalization() -> None:
 
 
 @pytest.mark.parametrize(
-    ("attr_def", "bad_value"),
+    ("attr_name", "attr_def", "bad_value"),
     [
-        ({"name": "serfs", "type": "integer"}, "--1"),
-        ({"name": "serfs", "type": "integer"}, "²"),
-        ({"name": "serfs", "type": "integer"}, "1500 чел."),
-        ({"name": "score", "type": "number"}, "NaN"),
-        ({"name": "noble", "type": "boolean"}, "maybe"),
-        ({"name": "estate", "type": "string", "enum": ["дворянство"]}, "мещанство"),
+        ("serfs", {"name": "serfs", "type": "integer"}, "--1"),
+        ("serfs", {"name": "serfs", "type": "integer"}, "²"),
+        ("serfs", {"name": "serfs", "type": "integer"}, "1500 чел."),
+        ("score", {"name": "score", "type": "number"}, "NaN"),
+        ("noble", {"name": "noble", "type": "boolean"}, "maybe"),
+        ("estate", {"name": "estate", "type": "string", "enum": ["дворянство"]}, "мещанство"),
     ],
 )
 def test_tabular_mapper_rejects_invalid_typed_attribute_values(
+    attr_name: str,
     attr_def: dict[str, object],
     bad_value: str,
 ) -> None:
-    rows = [{"surname": "Иванов", str(attr_def["name"]): bad_value}]
+    rows = [{"surname": "Иванов", attr_name: bad_value}]
     with pytest.raises(ValidationError) as exc_info:
         map_tabular_rows_to_extraction(rows, schema_config={"attributes": [attr_def]})
     assert exc_info.value.code == "invalid_tabular_attribute_value"

@@ -3,6 +3,7 @@ import io
 import json
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import docx
 import openpyxl
@@ -226,7 +227,7 @@ class CompositeDocumentParser:
             if sheet is None:
                 raise ValidationError("XLSX workbook has no active sheet", code="invalid_xlsx")
             row_iter = sheet.iter_rows(values_only=True)
-            header_raw = next(row_iter, None)
+            header_raw: tuple[Any, ...] | None = next(row_iter, None)
             if header_raw is None:
                 raise ValidationError("XLSX sheet is empty", code="invalid_xlsx")
 

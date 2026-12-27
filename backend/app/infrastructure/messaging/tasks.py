@@ -1,11 +1,12 @@
 import asyncio
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
 from celery.exceptions import SoftTimeLimitExceeded
 
+from app.application.use_cases.extraction import ExtractionClaimRef
 from app.core.config import get_settings
-from app.domain.value_objects.common import DocumentStatus
 from app.infrastructure.messaging.celery_app import (
     EXTRACT_DOCUMENT_TASK_NAME,
     celery_app,
@@ -17,6 +18,7 @@ async def _run_document_extraction(
     workspace_id: UUID,
     document_id: UUID,
     reprocess: bool,
+    claim_ref: ExtractionClaimRef,
 ) -> dict[str, Any]:
     from app.core.container import AppContainer
 
@@ -28,6 +30,7 @@ async def _run_document_extraction(
             workspace_id=workspace_id,
             document_id=document_id,
             reprocess=reprocess,
+            claim_ref=claim_ref,
         )
         return {
             "document_id": str(summary.document_id),
@@ -44,22 +47,25 @@ async def _run_document_extraction(
         await container.shutdown()
 
 
-async def _reconcile_timeout_status(*, workspace_id: UUID, document_id: UUID) -> None:
+async def _reconcile_timeout_status(
+    *,
+    workspace_id: UUID,
+    document_id: UUID,
+    claim_token: datetime,
+) -> None:
     from app.core.container import AppContainer
 
     container = AppContainer(get_settings())
     await container.startup()
     try:
         async with container.create_uow() as uow:
-            doc = await uow.documents.get_by_id(workspace_id, document_id)
-            if doc is not None and doc.status is DocumentStatus.EXTRACTING:
-                await uow.documents.update_status(
-                    workspace_id,
-                    document_id,
-                    status=DocumentStatus.FAILED,
-                    error_message="Document extraction exceeded Celery soft time limit",
-                )
-                await uow.commit()
+            await uow.documents.fail_claimed_extraction(
+                workspace_id,
+                document_id,
+                claim_token=claim_token,
+                error_message="Document extraction exceeded Celery soft time limit",
+            )
+            await uow.commit()
     finally:
         await container.shutdown()
 
@@ -75,14 +81,23 @@ def extract_document_task(
     _ = actor_user_id
     ws_uuid = UUID(workspace_id)
     doc_uuid = UUID(document_id)
+    claim_ref = ExtractionClaimRef()
     try:
         return asyncio.run(
             _run_document_extraction(
                 workspace_id=ws_uuid,
                 document_id=doc_uuid,
                 reprocess=reprocess,
+                claim_ref=claim_ref,
             )
         )
     except SoftTimeLimitExceeded:
-        asyncio.run(_reconcile_timeout_status(workspace_id=ws_uuid, document_id=doc_uuid))
+        if claim_ref.token is not None:
+            asyncio.run(
+                _reconcile_timeout_status(
+                    workspace_id=ws_uuid,
+                    document_id=doc_uuid,
+                    claim_token=claim_ref.token,
+                )
+            )
         raise

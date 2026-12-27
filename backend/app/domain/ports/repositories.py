@@ -90,6 +90,16 @@ class DocumentRepositoryPort(Protocol):
         error_message: str | None = None,
     ) -> Document: ...
 
+    async def mark_pending_for_extraction(
+        self,
+        workspace_id: UUID,
+        document_id: UUID,
+        *,
+        reprocess: bool,
+    ) -> Document:
+        """Atomically lock the document, validate status, and transition to PENDING."""
+        ...
+
     async def claim_for_extraction(
         self,
         workspace_id: UUID,
@@ -142,6 +152,13 @@ class ProsopographyRepositoryPort(Protocol):
         workspace_id: UUID,
         document_id: UUID,
     ) -> list[Person]: ...
+
+    async def link_document_persons(
+        self,
+        workspace_id: UUID,
+        document_id: UUID,
+        person_ids: Sequence[UUID],
+    ) -> None: ...
 
     async def add_person(self, person: Person) -> Person: ...
 

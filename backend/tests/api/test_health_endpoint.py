@@ -12,6 +12,7 @@ from app.main import create_app
 
 
 def _test_settings() -> Settings:
+    # noinspection PyArgumentList
     return Settings(
         _env_file=None,
         security=SecuritySettings(

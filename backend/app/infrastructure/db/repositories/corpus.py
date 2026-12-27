@@ -22,7 +22,7 @@ class SqlAlchemyDocumentRepository:
             DocumentModel.workspace_id == workspace_id,
             DocumentModel.id == document_id,
         )
-        model = await self._session.scalar(stmt)
+        model: DocumentModel | None = await self._session.scalar(stmt)
         return document_to_domain(model) if model is not None else None
 
     async def get_by_sha256(self, workspace_id: UUID, content_sha256: str) -> Document | None:
@@ -30,7 +30,7 @@ class SqlAlchemyDocumentRepository:
             DocumentModel.workspace_id == workspace_id,
             DocumentModel.content_sha256 == content_sha256,
         )
-        model = await self._session.scalar(stmt)
+        model: DocumentModel | None = await self._session.scalar(stmt)
         return document_to_domain(model) if model is not None else None
 
     async def list_for_workspace(
@@ -101,11 +101,45 @@ class SqlAlchemyDocumentRepository:
             DocumentModel.workspace_id == workspace_id,
             DocumentModel.id == document_id,
         )
-        model = await self._session.scalar(stmt)
+        model: DocumentModel | None = await self._session.scalar(stmt)
         if model is None:
             raise NotFoundError("Document not found", code="document_not_found")
         model.status = status
         model.error_message = error_message
+        await self._session.flush()
+        await self._session.refresh(model)
+        return document_to_domain(model)
+
+    async def mark_pending_for_extraction(
+        self,
+        workspace_id: UUID,
+        document_id: UUID,
+        *,
+        reprocess: bool,
+    ) -> Document:
+        stmt = (
+            select(DocumentModel)
+            .where(
+                DocumentModel.workspace_id == workspace_id,
+                DocumentModel.id == document_id,
+            )
+            .with_for_update()
+        )
+        model: DocumentModel | None = await self._session.scalar(stmt)
+        if model is None:
+            raise NotFoundError("Document not found", code="document_not_found")
+        if model.status is DocumentStatus.COMPLETED and not reprocess:
+            raise ConflictError(
+                "Document has already been extracted; pass reprocess=true to re-run",
+                code="document_already_completed",
+            )
+        if model.status is DocumentStatus.EXTRACTING and not reprocess:
+            raise ConflictError(
+                "Document extraction is already in progress",
+                code="document_already_extracting",
+            )
+        model.status = DocumentStatus.PENDING
+        model.error_message = None
         await self._session.flush()
         await self._session.refresh(model)
         return document_to_domain(model)
@@ -126,7 +160,7 @@ class SqlAlchemyDocumentRepository:
             )
             .with_for_update()
         )
-        model = await self._session.scalar(stmt)
+        model: DocumentModel | None = await self._session.scalar(stmt)
         if model is None:
             raise NotFoundError("Document not found", code="document_not_found")
 
@@ -167,7 +201,7 @@ class SqlAlchemyDocumentRepository:
             )
             .with_for_update()
         )
-        model = await self._session.scalar(stmt)
+        model: DocumentModel | None = await self._session.scalar(stmt)
         if model is None:
             return False
         return model.status is DocumentStatus.EXTRACTING and model.updated_at == claim_token
@@ -188,7 +222,7 @@ class SqlAlchemyDocumentRepository:
             )
             .with_for_update()
         )
-        model = await self._session.scalar(stmt)
+        model: DocumentModel | None = await self._session.scalar(stmt)
         if model is None:
             return False
         if model.status is not DocumentStatus.EXTRACTING or model.updated_at != claim_token:

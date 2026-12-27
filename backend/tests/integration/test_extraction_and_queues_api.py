@@ -13,6 +13,7 @@ from app.domain.value_objects.common import UserRole
 from app.infrastructure.db.models import UserModel, WorkspaceModel
 from app.infrastructure.db.uow import SqlAlchemyUnitOfWork
 from app.main import create_app
+from tests.integration.helpers import login_auth_headers
 
 
 class _RecordingTaskQueue:
@@ -33,7 +34,8 @@ class _RecordingTaskQueue:
         queue_name = "ai_priority" if priority else "ai_standard"
         return f"task-{len(self.enqueued)}", queue_name
 
-    async def get_queue_snapshots(self) -> list[QueueSnapshot]:
+    @staticmethod
+    async def get_queue_snapshots() -> list[QueueSnapshot]:
         return [
             QueueSnapshot(
                 queue_name="ai_priority",
@@ -94,15 +96,8 @@ async def test_extract_priority_routing_tabular_import_and_admin_queues(
                 )
                 await uow.commit()
 
-            async def _headers(email: str) -> dict[str, str]:
-                resp = await client.post(
-                    "/api/v1/auth/login",
-                    json={"email": email, "password": "SecurePassword!1825"},
-                )
-                return {"Authorization": f"Bearer {resp.json()['access_token']}"}
-
-            free_headers = await _headers(free_email)
-            admin_headers = await _headers(admin_email)
+            free_headers = await login_auth_headers(client, user_email=free_email)
+            admin_headers = await login_auth_headers(client, user_email=admin_email)
 
             ws_resp = await client.post(
                 "/api/v1/workspaces",

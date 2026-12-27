@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, select
+from sqlalchemy import select
 
 from app.application.dto.documents import UploadDocumentInput
 from app.application.dto.extraction import ImportTabularDocumentInput
@@ -38,6 +38,7 @@ from app.infrastructure.db.models import (
     WorkspaceModel,
 )
 from app.infrastructure.db.uow import SqlAlchemyUnitOfWork
+from tests.integration.helpers import cleanup_workspace_and_user
 
 
 class _StubLLMExtractor:
@@ -365,10 +366,11 @@ async def test_llm_extraction_sellers_provenance_quota_and_tabular_import(
             ).all()
             assert len(docs) == 2
     finally:
-        async with SqlAlchemyUnitOfWork(live_container.db_manager.sessionmaker) as uow:
-            await uow.session.execute(delete(WorkspaceModel).where(WorkspaceModel.id == ws_id))
-            await uow.session.execute(delete(UserModel).where(UserModel.id == user_id))
-            await uow.commit()
+        await cleanup_workspace_and_user(
+            live_container.db_manager.sessionmaker,
+            workspace_id=ws_id,
+            user_id=user_id,
+        )
 
 
 @pytest.mark.asyncio
@@ -485,7 +487,155 @@ async def test_distinct_patronymics_conflicting_given_names_metadata_merge_and_q
             assert petrovich.birth_year_min == 1792
             assert petrovich.attributes_json == {"estate": "дворянство"}
     finally:
+        await cleanup_workspace_and_user(
+            live_container.db_manager.sessionmaker,
+            workspace_id=ws_id,
+            user_id=user_id,
+        )
+
+
+@pytest.mark.asyncio
+async def test_failed_reprocess_retry_replaces_affiliations_and_seeds_relation_targets(
+    live_container: AppContainer,
+) -> None:
+    user_id = uuid4()
+    ws_id = uuid4()
+    suffix = uuid4().hex[:8]
+
+    class _FailingLLMExtractor:
+        async def extract_chunk(
+            self,
+            chunk_text: str,
+            *,
+            schema_config: Mapping[str, Any],
+            overrides: LLMOverrideConfig | None = None,
+        ) -> ChunkExtractionResult:
+            _ = (chunk_text, schema_config, overrides)
+            raise RuntimeError("transient provider crash")
+
+    try:
         async with SqlAlchemyUnitOfWork(live_container.db_manager.sessionmaker) as uow:
-            await uow.session.execute(delete(WorkspaceModel).where(WorkspaceModel.id == ws_id))
-            await uow.session.execute(delete(UserModel).where(UserModel.id == user_id))
+            uow.session.add(
+                UserModel(
+                    id=user_id,
+                    email=f"reproc-{suffix}@example.com",
+                    password_hash="hash",
+                    full_name="Историк",
+                    role=UserRole.FREE,
+                )
+            )
+            await uow.session.flush()
+            uow.session.add(
+                WorkspaceModel(
+                    id=ws_id,
+                    owner_id=user_id,
+                    slug=f"ws-reproc-{suffix}",
+                    name="Переобработка",
+                )
+            )
             await uow.commit()
+
+        raw_text = "Пестель был соратником Волконского и служил в Вятском полку."
+        upload_uc = live_container.build_upload_document_use_case()
+        uploaded = await upload_uc.execute(
+            UploadDocumentInput(
+                workspace_id=ws_id,
+                actor_user_id=user_id,
+                filename="relations.txt",
+                mime_type="text/plain",
+                content=raw_text.encode(),
+            )
+        )
+        doc_id = uploaded.document.id
+
+        # 1. Initial extraction: relation-only target (Волконский) + affiliation (Пестель)
+        initial_result = ChunkExtractionResult(
+            affiliations=(
+                ExtractedAffiliation(
+                    person_surname="Пестель",
+                    institution_name="Вятский полк",
+                    role_title="полковник",
+                ),
+            ),
+            relations=(
+                ExtractedRelation(
+                    source_surname="Пестель",
+                    target_surname="Волконский",
+                    relation_type="co_member",
+                ),
+            ),
+        )
+        uc_initial = ProcessDocumentExtractionUseCase(
+            uow_factory=live_container.create_uow,
+            llm_extractor=_StubLLMExtractor(initial_result),
+            text_processor=live_container.cpp_text_processor,
+            free_max_persons=2,
+            pro_max_persons=100,
+            max_quote_chars=1000,
+            max_quotes_per_batch=10,
+        )
+        first = await uc_initial.execute(workspace_id=ws_id, document_id=doc_id)
+        assert first.persons_created == 2
+        assert first.affiliations_created == 1
+        assert first.relations_created == 1
+
+        # 2. Failed reprocess leaves document FAILED while retaining previous records
+        uc_fail = ProcessDocumentExtractionUseCase(
+            uow_factory=live_container.create_uow,
+            llm_extractor=_FailingLLMExtractor(),
+            text_processor=live_container.cpp_text_processor,
+            free_max_persons=2,
+            pro_max_persons=100,
+            max_quote_chars=1000,
+            max_quotes_per_batch=10,
+        )
+        with pytest.raises(RuntimeError):
+            await uc_fail.execute(workspace_id=ws_id, document_id=doc_id, reprocess=True)
+
+        # 3. Ordinary retry (reprocess=False) under tight quota=2 must:
+        #    - seed both Пестель and relation-target Волконский (0 new persons created)
+        #    - replace old affiliations (no duplicates; removed affiliation is gone)
+        retry_result = ChunkExtractionResult(
+            relations=(
+                ExtractedRelation(
+                    source_surname="Пестель",
+                    target_surname="Волконский",
+                    relation_type="co_member",
+                ),
+            ),
+        )
+        uc_retry = ProcessDocumentExtractionUseCase(
+            uow_factory=live_container.create_uow,
+            llm_extractor=_StubLLMExtractor(retry_result),
+            text_processor=live_container.cpp_text_processor,
+            free_max_persons=2,
+            pro_max_persons=100,
+            max_quote_chars=1000,
+            max_quotes_per_batch=10,
+        )
+        retried = await uc_retry.execute(workspace_id=ws_id, document_id=doc_id, reprocess=False)
+        assert retried.status is DocumentStatus.COMPLETED
+        assert retried.persons_created == 0
+        assert retried.affiliations_created == 0
+        assert retried.relations_created == 1
+
+        async with SqlAlchemyUnitOfWork(live_container.db_manager.sessionmaker) as uow:
+            affs = (
+                await uow.session.scalars(
+                    select(AffiliationModel).where(AffiliationModel.workspace_id == ws_id)
+                )
+            ).all()
+            assert len(affs) == 0
+
+            rels = (
+                await uow.session.scalars(
+                    select(PersonRelationModel).where(PersonRelationModel.workspace_id == ws_id)
+                )
+            ).all()
+            assert len(rels) == 1
+    finally:
+        await cleanup_workspace_and_user(
+            live_container.db_manager.sessionmaker,
+            workspace_id=ws_id,
+            user_id=user_id,
+        )

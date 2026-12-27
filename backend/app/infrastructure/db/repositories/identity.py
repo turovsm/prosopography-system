@@ -30,11 +30,13 @@ class SqlAlchemyUserRepository:
 
     async def get_by_id_for_update(self, user_id: UUID) -> User | None:
         stmt = select(UserModel).where(UserModel.id == user_id).with_for_update(key_share=True)
-        model = await self._session.scalar(stmt)
+        model: UserModel | None = await self._session.scalar(stmt)
         return user_to_domain(model) if model is not None else None
 
     async def get_by_email(self, email: str) -> User | None:
-        model = await self._session.scalar(select(UserModel).where(UserModel.email == email))
+        model: UserModel | None = await self._session.scalar(
+            select(UserModel).where(UserModel.email == email)
+        )
         return user_to_domain(model) if model is not None else None
 
     async def list_all(self, *, limit: int, offset: int) -> list[User]:
@@ -88,7 +90,7 @@ class SqlAlchemyWorkspaceRepository:
             WorkspaceModel.owner_id == owner_id,
             WorkspaceModel.slug == slug,
         )
-        model = await self._session.scalar(stmt)
+        model: WorkspaceModel | None = await self._session.scalar(stmt)
         return workspace_to_domain(model) if model is not None else None
 
     async def list_for_owner(self, owner_id: UUID) -> list[Workspace]:
@@ -152,7 +154,7 @@ class SqlAlchemySchemaPresetRepository:
         return preset_to_domain(model) if model is not None else None
 
     async def get_by_slug(self, slug: str) -> SchemaPreset | None:
-        model = await self._session.scalar(
+        model: SchemaPresetModel | None = await self._session.scalar(
             select(SchemaPresetModel).where(SchemaPresetModel.slug == slug)
         )
         return preset_to_domain(model) if model is not None else None

@@ -234,6 +234,23 @@ def _lookup_first(normalized_row: Mapping[str, str], aliases: Sequence[str]) -> 
     return ""
 
 
+def _extract_year_pair(
+    normalized_row: Mapping[str, str],
+    *,
+    range_aliases: Sequence[str],
+    min_aliases: Sequence[str],
+    max_aliases: Sequence[str],
+) -> tuple[int | None, int | None]:
+    y_min, y_max = _parse_year_range(_lookup_first(normalized_row, range_aliases))
+    explicit_min = _parse_single_year(_lookup_first(normalized_row, min_aliases))
+    explicit_max = _parse_single_year(_lookup_first(normalized_row, max_aliases))
+    if explicit_min is not None:
+        y_min = explicit_min
+    if explicit_max is not None:
+        y_max = explicit_max
+    return _normalize_pair(y_min, y_max)
+
+
 def map_tabular_rows_to_extraction(
     rows: Sequence[Mapping[str, str]],
     *,
@@ -284,23 +301,18 @@ def map_tabular_rows_to_extraction(
                 patronymic = " ".join(tokens[2:])
 
         # 2. Lifespan years
-        b_min, b_max = _parse_year_range(_lookup_first(normalized_row, _BIRTH_YEAR_ALIASES))
-        explicit_b_min = _parse_single_year(_lookup_first(normalized_row, _BIRTH_MIN_ALIASES))
-        explicit_b_max = _parse_single_year(_lookup_first(normalized_row, _BIRTH_MAX_ALIASES))
-        if explicit_b_min is not None:
-            b_min = explicit_b_min
-        if explicit_b_max is not None:
-            b_max = explicit_b_max
-        b_min, b_max = _normalize_pair(b_min, b_max)
-
-        d_min, d_max = _parse_year_range(_lookup_first(normalized_row, _DEATH_YEAR_ALIASES))
-        explicit_d_min = _parse_single_year(_lookup_first(normalized_row, _DEATH_MIN_ALIASES))
-        explicit_d_max = _parse_single_year(_lookup_first(normalized_row, _DEATH_MAX_ALIASES))
-        if explicit_d_min is not None:
-            d_min = explicit_d_min
-        if explicit_d_max is not None:
-            d_max = explicit_d_max
-        d_min, d_max = _normalize_pair(d_min, d_max)
+        b_min, b_max = _extract_year_pair(
+            normalized_row,
+            range_aliases=_BIRTH_YEAR_ALIASES,
+            min_aliases=_BIRTH_MIN_ALIASES,
+            max_aliases=_BIRTH_MAX_ALIASES,
+        )
+        d_min, d_max = _extract_year_pair(
+            normalized_row,
+            range_aliases=_DEATH_YEAR_ALIASES,
+            min_aliases=_DEATH_MIN_ALIASES,
+            max_aliases=_DEATH_MAX_ALIASES,
+        )
 
         # 3. Custom / extra attributes (strictly validated against schema_config types)
         attributes: dict[str, Any] = {}
@@ -332,14 +344,12 @@ def map_tabular_rows_to_extraction(
         location = _lookup_first(normalized_row, _LOCATION_ALIASES)
         role_title = _lookup_first(normalized_row, _ROLE_TITLE_ALIASES)
 
-        p_start, p_end = _parse_year_range(_lookup_first(normalized_row, _PERIOD_ALIASES))
-        explicit_start = _parse_single_year(_lookup_first(normalized_row, _START_YEAR_ALIASES))
-        explicit_end = _parse_single_year(_lookup_first(normalized_row, _END_YEAR_ALIASES))
-        if explicit_start is not None:
-            p_start = explicit_start
-        if explicit_end is not None:
-            p_end = explicit_end
-        p_start, p_end = _normalize_pair(p_start, p_end)
+        p_start, p_end = _extract_year_pair(
+            normalized_row,
+            range_aliases=_PERIOD_ALIASES,
+            min_aliases=_START_YEAR_ALIASES,
+            max_aliases=_END_YEAR_ALIASES,
+        )
 
         if inst_name:
             inst_key = inst_name.lower()

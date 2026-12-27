@@ -11,6 +11,7 @@ from app.core.container import AppContainer
 from app.infrastructure.db.models import UserModel, WorkspaceModel
 from app.infrastructure.db.uow import SqlAlchemyUnitOfWork
 from app.main import create_app
+from tests.integration.helpers import login_auth_headers
 
 
 @pytest_asyncio.fixture
@@ -44,15 +45,8 @@ async def test_document_upload_chunking_dedup_isolation_and_delete(
                 assert reg.status_code == 201
                 created_user_ids.append(UUID(reg.json()["id"]))
 
-            async def _headers(email: str) -> dict[str, str]:
-                resp = await client.post(
-                    "/api/v1/auth/login",
-                    json={"email": email, "password": "SecurePassword!1825"},
-                )
-                return {"Authorization": f"Bearer {resp.json()['access_token']}"}
-
-            owner_headers = await _headers(owner_email)
-            outsider_headers = await _headers(outsider_email)
+            owner_headers = await login_auth_headers(client, user_email=owner_email)
+            outsider_headers = await login_auth_headers(client, user_email=outsider_email)
 
             ws_resp = await client.post(
                 "/api/v1/workspaces",

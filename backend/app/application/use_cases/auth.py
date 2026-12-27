@@ -145,13 +145,16 @@ class UpdateUserAdminUseCase:
         self._uow_factory = uow_factory
 
     async def execute(self, *, actor_user_id: UUID, data: AdminUpdateUserInput) -> User:
+        new_role = data.role
+        new_is_active = data.is_active
+
         if data.target_user_id == actor_user_id:
-            if data.role is not None and data.role is not UserRole.ADMIN:
+            if isinstance(new_role, UserRole) and new_role is not UserRole.ADMIN:
                 raise ForbiddenError(
                     "Administrators cannot demote their own account",
                     code="cannot_self_demote",
                 )
-            if data.is_active is False:
+            if new_is_active is False:
                 raise ForbiddenError(
                     "Administrators cannot deactivate their own account",
                     code="cannot_self_deactivate",
@@ -163,12 +166,12 @@ class UpdateUserAdminUseCase:
                 raise NotFoundError("User not found", code="user_not_found")
 
             changes: dict[str, object] = {}
-            if data.role is not None and data.role != user.role:
-                changes["role"] = {"from": user.role.value, "to": data.role.value}
-                user.role = data.role
-            if data.is_active is not None and data.is_active != user.is_active:
-                changes["is_active"] = {"from": user.is_active, "to": data.is_active}
-                user.is_active = data.is_active
+            if isinstance(new_role, UserRole) and new_role != user.role:
+                changes["role"] = {"from": user.role.value, "to": new_role.value}
+                user.role = new_role
+            if isinstance(new_is_active, bool) and new_is_active != user.is_active:
+                changes["is_active"] = {"from": user.is_active, "to": new_is_active}
+                user.is_active = new_is_active
             if data.quota_overrides is not None:
                 changes["quota_overrides"] = dict(data.quota_overrides)
                 user.quota_overrides = dict(data.quota_overrides)

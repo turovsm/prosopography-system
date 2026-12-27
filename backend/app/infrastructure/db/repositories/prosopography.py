@@ -1,7 +1,8 @@
 from collections.abc import Sequence
 from uuid import UUID
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, union
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +25,7 @@ from app.infrastructure.db.mappers.prosopography import (
 )
 from app.infrastructure.db.models.prosopography import (
     AffiliationModel,
+    DocumentPersonModel,
     FactoidModel,
     InstitutionModel,
     PersonModel,
@@ -49,23 +51,71 @@ class SqlAlchemyProsopographyRepository:
         workspace_id: UUID,
         document_id: UUID,
     ) -> list[Person]:
-        person_ids_subq = (
-            select(FactoidModel.person_id)
+        doc_factoid_ids = (
+            select(FactoidModel.id)
             .where(
                 FactoidModel.workspace_id == workspace_id,
                 FactoidModel.document_id == document_id,
-                FactoidModel.person_id.is_not(None),
             )
-            .distinct()
             .scalar_subquery()
         )
+        person_ids_union = union(
+            select(DocumentPersonModel.person_id).where(
+                DocumentPersonModel.workspace_id == workspace_id,
+                DocumentPersonModel.document_id == document_id,
+            ),
+            select(FactoidModel.person_id).where(
+                FactoidModel.workspace_id == workspace_id,
+                FactoidModel.document_id == document_id,
+                FactoidModel.person_id.is_not(None),
+            ),
+            select(AffiliationModel.person_id).where(
+                AffiliationModel.workspace_id == workspace_id,
+                AffiliationModel.document_id == document_id,
+            ),
+            select(PersonRelationModel.source_person_id).where(
+                PersonRelationModel.workspace_id == workspace_id,
+                PersonRelationModel.factoid_id.in_(doc_factoid_ids),
+            ),
+            select(PersonRelationModel.target_person_id).where(
+                PersonRelationModel.workspace_id == workspace_id,
+                PersonRelationModel.factoid_id.in_(doc_factoid_ids),
+            ),
+        ).subquery()
+
         stmt = select(PersonModel).where(
             PersonModel.workspace_id == workspace_id,
             PersonModel.is_merged.is_(False),
-            PersonModel.id.in_(person_ids_subq),
+            PersonModel.id.in_(select(person_ids_union.c.person_id)),
         )
         rows = (await self._session.scalars(stmt)).all()
         return [person_to_domain(row) for row in rows]
+
+    async def link_document_persons(
+        self,
+        workspace_id: UUID,
+        document_id: UUID,
+        person_ids: Sequence[UUID],
+    ) -> None:
+        unique_ids = list(dict.fromkeys(person_ids))
+        if not unique_ids:
+            return
+        stmt = (
+            pg_insert(DocumentPersonModel)
+            .values(
+                [
+                    {
+                        "workspace_id": workspace_id,
+                        "document_id": document_id,
+                        "person_id": pid,
+                    }
+                    for pid in unique_ids
+                ]
+            )
+            .on_conflict_do_nothing(index_elements=["workspace_id", "document_id", "person_id"])
+        )
+        await self._session.execute(stmt)
+        await self._session.flush()
 
     async def add_person(self, person: Person) -> Person:
         model = PersonModel(
@@ -94,7 +144,7 @@ class SqlAlchemyProsopographyRepository:
             PersonModel.workspace_id == person.workspace_id,
             PersonModel.id == person.id,
         )
-        model = await self._session.scalar(stmt)
+        model: PersonModel | None = await self._session.scalar(stmt)
         if model is None:
             raise NotFoundError("Person not found", code="person_not_found")
         model.given_name = person.given_name
@@ -117,7 +167,7 @@ class SqlAlchemyProsopographyRepository:
             InstitutionModel.workspace_id == workspace_id,
             InstitutionModel.name_normalized == name_normalized,
         )
-        model = await self._session.scalar(stmt)
+        model: InstitutionModel | None = await self._session.scalar(stmt)
         return institution_to_domain(model) if model is not None else None
 
     async def get_or_create_institution(self, institution: Institution) -> Institution:
@@ -158,6 +208,7 @@ class SqlAlchemyProsopographyRepository:
             workspace_id=affiliation.workspace_id,
             person_id=affiliation.person_id,
             institution_id=affiliation.institution_id,
+            document_id=affiliation.document_id,
             role_title=affiliation.role_title,
             start_year=affiliation.period.min_year,
             end_year=affiliation.period.max_year,
@@ -258,6 +309,18 @@ class SqlAlchemyProsopographyRepository:
             delete(FactoidModel).where(
                 FactoidModel.workspace_id == workspace_id,
                 FactoidModel.document_id == document_id,
+            )
+        )
+        await self._session.execute(
+            delete(AffiliationModel).where(
+                AffiliationModel.workspace_id == workspace_id,
+                AffiliationModel.document_id == document_id,
+            )
+        )
+        await self._session.execute(
+            delete(DocumentPersonModel).where(
+                DocumentPersonModel.workspace_id == workspace_id,
+                DocumentPersonModel.document_id == document_id,
             )
         )
         await self._session.flush()
