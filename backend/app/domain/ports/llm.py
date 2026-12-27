@@ -27,6 +27,7 @@ class ExtractedAffiliation:
     person_surname: str
     institution_name: str
     person_given_name: str = ""
+    person_patronymic: str = ""
     role_title: str = ""
     start_year: int | None = None
     end_year: int | None = None
@@ -40,6 +41,7 @@ class ExtractedFactoid:
     quote: str
     person_surname: str | None = None
     person_given_name: str = ""
+    person_patronymic: str = ""
     institution_name: str | None = None
     year_start: int | None = None
     year_end: int | None = None
@@ -53,7 +55,9 @@ class ExtractedRelation:
     target_surname: str
     relation_type: str
     source_given_name: str = ""
+    source_patronymic: str = ""
     target_given_name: str = ""
+    target_patronymic: str = ""
     quote: str = ""
     weight: float = 1.0
 

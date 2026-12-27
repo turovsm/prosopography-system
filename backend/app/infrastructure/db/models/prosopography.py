@@ -127,6 +127,12 @@ class AffiliationModel(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
             name="fk_affiliations_workspace_institution",
             ondelete="CASCADE",
         ),
+        ForeignKeyConstraint(
+            ["workspace_id", "document_id"],
+            ["documents.workspace_id", "documents.id"],
+            name="fk_affiliations_workspace_document",
+            ondelete="CASCADE",
+        ),
         CheckConstraint(
             "start_year IS NULL OR end_year IS NULL OR start_year <= end_year",
             name="year_order",
@@ -134,15 +140,40 @@ class AffiliationModel(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         CheckConstraint("weight > 0", name="weight_positive"),
         Index("ix_affiliations_workspace_person", "workspace_id", "person_id"),
         Index("ix_affiliations_workspace_institution", "workspace_id", "institution_id"),
+        Index("ix_affiliations_workspace_document", "workspace_id", "document_id"),
     )
 
     workspace_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     person_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     institution_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    document_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     role_title: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     start_year: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
     end_year: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
     weight: Mapped[float] = mapped_column(Double, nullable=False, default=1.0)
+
+
+class DocumentPersonModel(CreatedAtMixin, Base):
+    __tablename__ = "document_persons"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["workspace_id", "document_id"],
+            ["documents.workspace_id", "documents.id"],
+            name="fk_document_persons_workspace_document",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["workspace_id", "person_id"],
+            ["persons.workspace_id", "persons.id"],
+            name="fk_document_persons_workspace_person",
+            ondelete="CASCADE",
+        ),
+        Index("ix_document_persons_workspace_person", "workspace_id", "person_id"),
+    )
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    person_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
 
 
 class FactoidModel(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):

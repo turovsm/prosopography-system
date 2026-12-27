@@ -191,6 +191,7 @@ def build_extraction_schema(schema_config: Mapping[str, Any]) -> ExtractionSchem
     affiliation_props: dict[str, Any] = {
         "person_surname": {"type": "string"},
         "person_given_name": {"type": "string"},
+        "person_patronymic": {"type": "string"},
         "institution_name": {"type": "string"},
         "role_title": {"type": "string"},
         "start_year": _nullable({"type": "integer"}),
@@ -204,6 +205,7 @@ def build_extraction_schema(schema_config: Mapping[str, Any]) -> ExtractionSchem
         "quote": {"type": "string"},
         "person_surname": _nullable({"type": "string"}),
         "person_given_name": {"type": "string"},
+        "person_patronymic": {"type": "string"},
         "institution_name": _nullable({"type": "string"}),
         "year_start": _nullable({"type": "integer"}),
         "year_end": _nullable({"type": "integer"}),
@@ -213,8 +215,10 @@ def build_extraction_schema(schema_config: Mapping[str, Any]) -> ExtractionSchem
     relation_props: dict[str, Any] = {
         "source_surname": {"type": "string"},
         "source_given_name": {"type": "string"},
+        "source_patronymic": {"type": "string"},
         "target_surname": {"type": "string"},
         "target_given_name": {"type": "string"},
+        "target_patronymic": {"type": "string"},
         "relation_type": {"type": "string", "enum": list(relation_types)},
         "quote": {"type": "string"},
         "weight": {"type": "number"},

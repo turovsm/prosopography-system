@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.domain.ports.repositories import (
     AuditLogRepositoryPort,
     DocumentRepositoryPort,
+    ProsopographyRepositoryPort,
     SchemaPresetRepositoryPort,
     UserRepositoryPort,
     WorkspaceRepositoryPort,
@@ -17,6 +18,7 @@ from app.infrastructure.db.repositories.identity import (
     SqlAlchemyUserRepository,
     SqlAlchemyWorkspaceRepository,
 )
+from app.infrastructure.db.repositories.prosopography import SqlAlchemyProsopographyRepository
 
 
 class SqlAlchemyUnitOfWork:
@@ -28,6 +30,7 @@ class SqlAlchemyUnitOfWork:
         self._presets: SqlAlchemySchemaPresetRepository | None = None
         self._audit_logs: SqlAlchemyAuditLogRepository | None = None
         self._documents: SqlAlchemyDocumentRepository | None = None
+        self._prosopography: SqlAlchemyProsopographyRepository | None = None
 
     @property
     def session(self) -> AsyncSession:
@@ -65,13 +68,21 @@ class SqlAlchemyUnitOfWork:
             raise RuntimeError("UnitOfWork is not active; use 'async with uow:'")
         return self._documents
 
+    @property
+    def prosopography(self) -> ProsopographyRepositoryPort:
+        if self._prosopography is None:
+            raise RuntimeError("UnitOfWork is not active; use 'async with uow:'")
+        return self._prosopography
+
     async def __aenter__(self) -> Self:
-        self._session = self._sessionmaker()
-        self._users = SqlAlchemyUserRepository(self._session)
-        self._workspaces = SqlAlchemyWorkspaceRepository(self._session)
-        self._presets = SqlAlchemySchemaPresetRepository(self._session)
-        self._audit_logs = SqlAlchemyAuditLogRepository(self._session)
-        self._documents = SqlAlchemyDocumentRepository(self._session)
+        session = self._sessionmaker()
+        self._session = session
+        self._users = SqlAlchemyUserRepository(session)
+        self._workspaces = SqlAlchemyWorkspaceRepository(session)
+        self._presets = SqlAlchemySchemaPresetRepository(session)
+        self._audit_logs = SqlAlchemyAuditLogRepository(session)
+        self._documents = SqlAlchemyDocumentRepository(session)
+        self._prosopography = SqlAlchemyProsopographyRepository(session)
         return self
 
     async def __aexit__(
@@ -93,6 +104,7 @@ class SqlAlchemyUnitOfWork:
             self._presets = None
             self._audit_logs = None
             self._documents = None
+            self._prosopography = None
 
     async def commit(self) -> None:
         await self.session.commit()

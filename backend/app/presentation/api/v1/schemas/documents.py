@@ -39,3 +39,32 @@ class DocumentChunkResponseSchema(BaseModel):
 class DocumentDetailResponseSchema(DocumentSummaryResponseSchema):
     raw_text: str
     chunks: list[DocumentChunkResponseSchema]
+
+
+class TriggerExtractionRequestSchema(BaseModel):
+    reprocess: bool = False
+
+
+class EnqueueExtractionResponseSchema(BaseModel):
+    document_id: UUID
+    task_id: str
+    queue_name: str
+    status: DocumentStatus
+
+
+class ExtractionSummaryResponseSchema(BaseModel):
+    document_id: UUID
+    status: DocumentStatus
+    persons_created: int
+    institutions_linked: int
+    affiliations_created: int
+    factoids_created: int
+    provenance_spans_created: int
+    relations_created: int
+    chunks_processed: int
+
+
+class ImportTabularDocumentResponseSchema(BaseModel):
+    document: DocumentSummaryResponseSchema
+    extraction: ExtractionSummaryResponseSchema
+    tabular_row_count: int

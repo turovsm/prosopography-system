@@ -49,6 +49,7 @@ class Affiliation:
     workspace_id: UUID
     person_id: UUID
     institution_id: UUID
+    document_id: UUID | None = None
     role_title: str = ""
     period: YearRange = field(default_factory=YearRange)
     weight: float = 1.0
