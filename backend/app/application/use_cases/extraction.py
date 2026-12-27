@@ -52,7 +52,6 @@ from app.domain.value_objects.common import (
     YearRange,
 )
 
-_MAX_DOCUMENT_TITLE_CHARS = 500
 _MAX_ERROR_MESSAGE_CHARS = 2000
 _MAX_SURNAME_CHARS = 200
 _MAX_PHONETIC_CHARS = 64
@@ -131,14 +130,13 @@ def _extract_workspace_llm_overrides(settings_dict: Mapping[str, Any]) -> LLMOve
         model=raw["model"] if isinstance(raw.get("model"), str) else None,
         temperature=(
             float(raw["temperature"])
-            if isinstance(raw.get("temperature"), (int, float))
-            and not isinstance(raw.get("temperature"), bool)
+            if isinstance(raw["temperature"], (int, float))
+            and not isinstance(raw["temperature"], bool)
             else None
         ),
         max_tokens=(
             raw["max_tokens"]
-            if isinstance(raw.get("max_tokens"), int)
-            and not isinstance(raw.get("max_tokens"), bool)
+            if isinstance(raw["max_tokens"], int) and not isinstance(raw["max_tokens"], bool)
             else None
         ),
         extra_headers=(
@@ -661,10 +659,10 @@ class ProcessDocumentExtractionUseCase:
                     chunks_processed=0,
                 )
             _document, claim_token = claimed
-            chunks = await uow.documents.list_chunks(workspace_id, document_id)
-            await uow.commit()
             if claim_ref is not None:
                 claim_ref.token = claim_token
+            chunks = await uow.documents.list_chunks(workspace_id, document_id)
+            await uow.commit()
 
         # Phase 2: Perform slow LLM + Sellers matching outside any DB transaction.
         effective_overrides = overrides or _extract_workspace_llm_overrides(workspace.settings)

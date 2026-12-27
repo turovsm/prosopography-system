@@ -33,6 +33,8 @@ from app.infrastructure.db.models.prosopography import (
     ProvenanceSpanModel,
 )
 
+_DOCUMENT_PERSON_LINK_BATCH_SIZE = 5000
+
 
 class SqlAlchemyProsopographyRepository:
     def __init__(self, session: AsyncSession) -> None:
@@ -100,21 +102,23 @@ class SqlAlchemyProsopographyRepository:
         unique_ids = list(dict.fromkeys(person_ids))
         if not unique_ids:
             return
-        stmt = (
-            pg_insert(DocumentPersonModel)
-            .values(
-                [
-                    {
-                        "workspace_id": workspace_id,
-                        "document_id": document_id,
-                        "person_id": pid,
-                    }
-                    for pid in unique_ids
-                ]
+        for start in range(0, len(unique_ids), _DOCUMENT_PERSON_LINK_BATCH_SIZE):
+            batch = unique_ids[start : start + _DOCUMENT_PERSON_LINK_BATCH_SIZE]
+            stmt = (
+                pg_insert(DocumentPersonModel)
+                .values(
+                    [
+                        {
+                            "workspace_id": workspace_id,
+                            "document_id": document_id,
+                            "person_id": pid,
+                        }
+                        for pid in batch
+                    ]
+                )
+                .on_conflict_do_nothing(index_elements=["workspace_id", "document_id", "person_id"])
             )
-            .on_conflict_do_nothing(index_elements=["workspace_id", "document_id", "person_id"])
-        )
-        await self._session.execute(stmt)
+            await self._session.execute(stmt)
         await self._session.flush()
 
     async def add_person(self, person: Person) -> Person:
