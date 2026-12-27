@@ -13,6 +13,7 @@ from app.domain.entities.prosopography import (
     PersonRelation,
     ProvenanceSpan,
 )
+from app.domain.exceptions import NotFoundError
 from app.infrastructure.db.mappers.prosopography import (
     affiliation_to_domain,
     factoid_to_domain,
@@ -43,6 +44,29 @@ class SqlAlchemyProsopographyRepository:
         count = await self._session.scalar(stmt)
         return int(count or 0)
 
+    async def list_persons_for_document(
+        self,
+        workspace_id: UUID,
+        document_id: UUID,
+    ) -> list[Person]:
+        person_ids_subq = (
+            select(FactoidModel.person_id)
+            .where(
+                FactoidModel.workspace_id == workspace_id,
+                FactoidModel.document_id == document_id,
+                FactoidModel.person_id.is_not(None),
+            )
+            .distinct()
+            .scalar_subquery()
+        )
+        stmt = select(PersonModel).where(
+            PersonModel.workspace_id == workspace_id,
+            PersonModel.is_merged.is_(False),
+            PersonModel.id.in_(person_ids_subq),
+        )
+        rows = (await self._session.scalars(stmt)).all()
+        return [person_to_domain(row) for row in rows]
+
     async def add_person(self, person: Person) -> Person:
         model = PersonModel(
             id=person.id,
@@ -61,6 +85,25 @@ class SqlAlchemyProsopographyRepository:
             merged_into_id=person.merged_into_id,
         )
         self._session.add(model)
+        await self._session.flush()
+        await self._session.refresh(model)
+        return person_to_domain(model)
+
+    async def update_person(self, person: Person) -> Person:
+        stmt = select(PersonModel).where(
+            PersonModel.workspace_id == person.workspace_id,
+            PersonModel.id == person.id,
+        )
+        model = await self._session.scalar(stmt)
+        if model is None:
+            raise NotFoundError("Person not found", code="person_not_found")
+        model.given_name = person.given_name
+        model.patronymic = person.patronymic
+        model.birth_year_min = person.birth.min_year
+        model.birth_year_max = person.birth.max_year
+        model.death_year_min = person.death.min_year
+        model.death_year_max = person.death.max_year
+        model.attributes_json = dict(person.attributes)
         await self._session.flush()
         await self._session.refresh(model)
         return person_to_domain(model)

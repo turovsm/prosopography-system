@@ -340,6 +340,7 @@ def _parse_extraction_payload(
             ExtractedAffiliation(
                 person_surname=p_surname,
                 person_given_name=_coerce_str(item.get("person_given_name")),
+                person_patronymic=_coerce_str(item.get("person_patronymic")),
                 institution_name=inst_name,
                 role_title=_coerce_str(item.get("role_title")),
                 start_year=start_y,
@@ -372,6 +373,7 @@ def _parse_extraction_payload(
                 quote=quote,
                 person_surname=_coerce_optional_str(item.get("person_surname")),
                 person_given_name=_coerce_str(item.get("person_given_name")),
+                person_patronymic=_coerce_str(item.get("person_patronymic")),
                 institution_name=_coerce_optional_str(item.get("institution_name")),
                 year_start=y_start,
                 year_end=y_end,
@@ -398,8 +400,10 @@ def _parse_extraction_payload(
             ExtractedRelation(
                 source_surname=src,
                 source_given_name=_coerce_str(item.get("source_given_name")),
+                source_patronymic=_coerce_str(item.get("source_patronymic")),
                 target_surname=tgt,
                 target_given_name=_coerce_str(item.get("target_given_name")),
+                target_patronymic=_coerce_str(item.get("target_patronymic")),
                 relation_type=rel_type,
                 quote=_coerce_str(item.get("quote")),
                 weight=weight,

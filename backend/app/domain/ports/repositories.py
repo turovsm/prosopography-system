@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
@@ -89,6 +90,38 @@ class DocumentRepositoryPort(Protocol):
         error_message: str | None = None,
     ) -> Document: ...
 
+    async def claim_for_extraction(
+        self,
+        workspace_id: UUID,
+        document_id: UUID,
+        *,
+        reprocess: bool,
+        stale_after_seconds: int,
+    ) -> tuple[Document, datetime] | None:
+        """Atomically lock & claim a document for extraction, returning (doc, claim_token)."""
+        ...
+
+    async def verify_extraction_claim(
+        self,
+        workspace_id: UUID,
+        document_id: UUID,
+        *,
+        claim_token: datetime,
+    ) -> bool:
+        """Lock the document row and verify this run still owns the active EXTRACTING claim."""
+        ...
+
+    async def fail_claimed_extraction(
+        self,
+        workspace_id: UUID,
+        document_id: UUID,
+        *,
+        claim_token: datetime,
+        error_message: str,
+    ) -> bool:
+        """Mark the document FAILED only if this run still owns the active EXTRACTING claim."""
+        ...
+
     async def delete(self, workspace_id: UUID, document_id: UUID) -> None: ...
 
     async def replace_chunks(
@@ -104,7 +137,15 @@ class DocumentRepositoryPort(Protocol):
 class ProsopographyRepositoryPort(Protocol):
     async def count_active_persons(self, workspace_id: UUID) -> int: ...
 
+    async def list_persons_for_document(
+        self,
+        workspace_id: UUID,
+        document_id: UUID,
+    ) -> list[Person]: ...
+
     async def add_person(self, person: Person) -> Person: ...
+
+    async def update_person(self, person: Person) -> Person: ...
 
     async def get_institution_by_normalized_name(
         self,

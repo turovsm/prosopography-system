@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import delete, select
@@ -108,6 +109,95 @@ class SqlAlchemyDocumentRepository:
         await self._session.flush()
         await self._session.refresh(model)
         return document_to_domain(model)
+
+    async def claim_for_extraction(
+        self,
+        workspace_id: UUID,
+        document_id: UUID,
+        *,
+        reprocess: bool,
+        stale_after_seconds: int,
+    ) -> tuple[Document, datetime] | None:
+        stmt = (
+            select(DocumentModel)
+            .where(
+                DocumentModel.workspace_id == workspace_id,
+                DocumentModel.id == document_id,
+            )
+            .with_for_update()
+        )
+        model = await self._session.scalar(stmt)
+        if model is None:
+            raise NotFoundError("Document not found", code="document_not_found")
+
+        now = datetime.now(UTC)
+        if model.status is DocumentStatus.COMPLETED and not reprocess:
+            return None
+        if model.status is DocumentStatus.EXTRACTING:
+            stale_cutoff = now - timedelta(seconds=stale_after_seconds)
+            if model.updated_at is not None and model.updated_at > stale_cutoff:
+                raise ConflictError(
+                    "Document extraction is already in progress",
+                    code="document_already_extracting",
+                )
+
+        claim_token = now
+        if model.updated_at is not None and claim_token <= model.updated_at:
+            claim_token = model.updated_at + timedelta(microseconds=1)
+
+        model.status = DocumentStatus.EXTRACTING
+        model.error_message = None
+        model.updated_at = claim_token
+        await self._session.flush()
+        await self._session.refresh(model)
+        return document_to_domain(model), claim_token
+
+    async def verify_extraction_claim(
+        self,
+        workspace_id: UUID,
+        document_id: UUID,
+        *,
+        claim_token: datetime,
+    ) -> bool:
+        stmt = (
+            select(DocumentModel)
+            .where(
+                DocumentModel.workspace_id == workspace_id,
+                DocumentModel.id == document_id,
+            )
+            .with_for_update()
+        )
+        model = await self._session.scalar(stmt)
+        if model is None:
+            return False
+        return model.status is DocumentStatus.EXTRACTING and model.updated_at == claim_token
+
+    async def fail_claimed_extraction(
+        self,
+        workspace_id: UUID,
+        document_id: UUID,
+        *,
+        claim_token: datetime,
+        error_message: str,
+    ) -> bool:
+        stmt = (
+            select(DocumentModel)
+            .where(
+                DocumentModel.workspace_id == workspace_id,
+                DocumentModel.id == document_id,
+            )
+            .with_for_update()
+        )
+        model = await self._session.scalar(stmt)
+        if model is None:
+            return False
+        if model.status is not DocumentStatus.EXTRACTING or model.updated_at != claim_token:
+            return False
+        model.status = DocumentStatus.FAILED
+        model.error_message = error_message
+        model.updated_at = datetime.now(UTC)
+        await self._session.flush()
+        return True
 
     async def delete(self, workspace_id: UUID, document_id: UUID) -> None:
         await self._session.execute(

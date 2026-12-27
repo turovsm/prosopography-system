@@ -1,7 +1,10 @@
+import math
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
+from app.domain.exceptions import ValidationError
 from app.domain.ports.llm import (
     ChunkExtractionResult,
     ExtractedAffiliation,
@@ -11,67 +14,107 @@ from app.domain.ports.llm import (
 )
 
 _YEAR_RE = re.compile(r"\b(\d{3,4})\b")
+_STRICT_INT_RE = re.compile(r"^[+-]?[0-9]+$")
 
-_FULL_NAME_ALIASES = frozenset({"fio", "full_name", "name_full", "person", "фио", "персона"})
-_SURNAME_ALIASES = frozenset({"surname", "last_name", "family_name", "фамилия"})
-_GIVEN_NAME_ALIASES = frozenset({"given_name", "first_name", "имя"})
-_PATRONYMIC_ALIASES = frozenset({"patronymic", "middle_name", "отчество"})
-
-_BIRTH_YEAR_ALIASES = frozenset({"birth_year", "birth", "born", "год_рождения", "рождение", "г.р."})
-_BIRTH_MIN_ALIASES = frozenset({"birth_year_min", "год_рождения_мин"})
-_BIRTH_MAX_ALIASES = frozenset({"birth_year_max", "год_рождения_макс"})
-
-_DEATH_YEAR_ALIASES = frozenset({"death_year", "death", "died", "год_смерти", "смерть", "г.с."})
-_DEATH_MIN_ALIASES = frozenset({"death_year_min", "год_смерти_мин"})
-_DEATH_MAX_ALIASES = frozenset({"death_year_max", "год_смерти_макс"})
-
-_INSTITUTION_ALIASES = frozenset(
-    {
-        "institution",
-        "organization",
-        "org",
-        "regiment",
-        "university",
-        "учреждение",
-        "организация",
-        "полк",
-        "университет",
-        "место_службы",
-    }
+# Ordered tuples define deterministic lookup priority when multiple alias columns coexist.
+_FULL_NAME_ALIASES: tuple[str, ...] = (
+    "full_name",
+    "fio",
+    "фио",
+    "name_full",
+    "person",
+    "персона",
 )
-_INSTITUTION_TYPE_ALIASES = frozenset({"institution_type", "org_type", "тип_учреждения"})
-_LOCATION_ALIASES = frozenset({"location", "city", "place", "город", "место", "губерния"})
-_ROLE_TITLE_ALIASES = frozenset({"role", "role_title", "position", "rank_title", "должность"})
-_START_YEAR_ALIASES = frozenset({"start_year", "from_year", "год_начала", "начало"})
-_END_YEAR_ALIASES = frozenset({"end_year", "to_year", "год_окончания", "окончание"})
-_PERIOD_ALIASES = frozenset({"period", "service_years", "период", "годы_службы"})
+_SURNAME_ALIASES: tuple[str, ...] = ("surname", "фамилия", "last_name", "family_name")
+_GIVEN_NAME_ALIASES: tuple[str, ...] = ("given_name", "имя", "first_name")
+_PATRONYMIC_ALIASES: tuple[str, ...] = ("patronymic", "отчество", "middle_name")
 
-_FACTOID_SUMMARY_ALIASES = frozenset(
-    {"summary", "event", "factoid", "biography", "notes", "событие", "биография", "примечание"}
+_BIRTH_YEAR_ALIASES: tuple[str, ...] = (
+    "birth_year",
+    "год_рождения",
+    "birth",
+    "born",
+    "рождение",
+    "г.р.",
 )
-_FACTOID_TYPE_ALIASES = frozenset({"factoid_type", "event_type", "тип_события"})
+_BIRTH_MIN_ALIASES: tuple[str, ...] = ("birth_year_min", "год_рождения_мин")
+_BIRTH_MAX_ALIASES: tuple[str, ...] = ("birth_year_max", "год_рождения_макс")
 
-_KNOWN_CORE_ALIASES = (
+_DEATH_YEAR_ALIASES: tuple[str, ...] = (
+    "death_year",
+    "год_смерти",
+    "death",
+    "died",
+    "смерть",
+    "г.с.",
+)
+_DEATH_MIN_ALIASES: tuple[str, ...] = ("death_year_min", "год_смерти_мин")
+_DEATH_MAX_ALIASES: tuple[str, ...] = ("death_year_max", "год_смерти_макс")
+
+_INSTITUTION_ALIASES: tuple[str, ...] = (
+    "institution",
+    "учреждение",
+    "organization",
+    "организация",
+    "org",
+    "regiment",
+    "полк",
+    "university",
+    "университет",
+    "место_службы",
+)
+_INSTITUTION_TYPE_ALIASES: tuple[str, ...] = ("institution_type", "тип_учреждения", "org_type")
+_LOCATION_ALIASES: tuple[str, ...] = ("location", "город", "city", "place", "место", "губерния")
+_ROLE_TITLE_ALIASES: tuple[str, ...] = (
+    "role_title",
+    "должность",
+    "role",
+    "position",
+    "rank_title",
+)
+_START_YEAR_ALIASES: tuple[str, ...] = ("start_year", "год_начала", "from_year", "начало")
+_END_YEAR_ALIASES: tuple[str, ...] = ("end_year", "год_окончания", "to_year", "окончание")
+_PERIOD_ALIASES: tuple[str, ...] = ("period", "годы_службы", "service_years", "период")
+
+_FACTOID_SUMMARY_ALIASES: tuple[str, ...] = (
+    "summary",
+    "событие",
+    "event",
+    "factoid",
+    "biography",
+    "биография",
+    "notes",
+    "примечание",
+)
+_FACTOID_TYPE_ALIASES: tuple[str, ...] = ("factoid_type", "тип_события", "event_type")
+
+_KNOWN_CORE_ALIASES: frozenset[str] = frozenset(
     _FULL_NAME_ALIASES
-    | _SURNAME_ALIASES
-    | _GIVEN_NAME_ALIASES
-    | _PATRONYMIC_ALIASES
-    | _BIRTH_YEAR_ALIASES
-    | _BIRTH_MIN_ALIASES
-    | _BIRTH_MAX_ALIASES
-    | _DEATH_YEAR_ALIASES
-    | _DEATH_MIN_ALIASES
-    | _DEATH_MAX_ALIASES
-    | _INSTITUTION_ALIASES
-    | _INSTITUTION_TYPE_ALIASES
-    | _LOCATION_ALIASES
-    | _ROLE_TITLE_ALIASES
-    | _START_YEAR_ALIASES
-    | _END_YEAR_ALIASES
-    | _PERIOD_ALIASES
-    | _FACTOID_SUMMARY_ALIASES
-    | _FACTOID_TYPE_ALIASES
+    + _SURNAME_ALIASES
+    + _GIVEN_NAME_ALIASES
+    + _PATRONYMIC_ALIASES
+    + _BIRTH_YEAR_ALIASES
+    + _BIRTH_MIN_ALIASES
+    + _BIRTH_MAX_ALIASES
+    + _DEATH_YEAR_ALIASES
+    + _DEATH_MIN_ALIASES
+    + _DEATH_MAX_ALIASES
+    + _INSTITUTION_ALIASES
+    + _INSTITUTION_TYPE_ALIASES
+    + _LOCATION_ALIASES
+    + _ROLE_TITLE_ALIASES
+    + _START_YEAR_ALIASES
+    + _END_YEAR_ALIASES
+    + _PERIOD_ALIASES
+    + _FACTOID_SUMMARY_ALIASES
+    + _FACTOID_TYPE_ALIASES
 )
+
+
+@dataclass(frozen=True, slots=True)
+class _AttrSpec:
+    expected_type: str
+    enum_values: frozenset[str] | None = None
 
 
 def _normalize_header(header: str) -> str:
@@ -106,56 +149,84 @@ def _normalize_pair(
     return min_year, max_year
 
 
-def _extract_attr_types(schema_config: Mapping[str, Any]) -> dict[str, str]:
+def _extract_attr_specs(schema_config: Mapping[str, Any]) -> dict[str, _AttrSpec]:
     raw_attrs = schema_config.get("attributes")
     if not isinstance(raw_attrs, list):
         raw_attrs = schema_config.get("person_attributes")
     if not isinstance(raw_attrs, list):
         return {}
 
-    attr_types: dict[str, str] = {}
+    specs: dict[str, _AttrSpec] = {}
     for item in raw_attrs:
         if isinstance(item, str) and item.strip():
-            attr_types[_normalize_header(item)] = "string"
+            specs[_normalize_header(item)] = _AttrSpec(expected_type="string")
         elif isinstance(item, Mapping):
             name = item.get("name")
             if isinstance(name, str) and name.strip():
                 raw_type = item.get("type", "string")
-                attr_types[_normalize_header(name)] = (
-                    raw_type if isinstance(raw_type, str) else "string"
+                expected_type = raw_type if isinstance(raw_type, str) else "string"
+                raw_enum = item.get("enum")
+                enum_vals = (
+                    frozenset(v.strip() for v in raw_enum if isinstance(v, str) and v.strip())
+                    if isinstance(raw_enum, list) and expected_type == "string"
+                    else None
                 )
-    return attr_types
+                specs[_normalize_header(name)] = _AttrSpec(
+                    expected_type=expected_type,
+                    enum_values=enum_vals if enum_vals else None,
+                )
+    return specs
 
 
-def _coerce_attr_value(raw_value: str, expected_type: str) -> Any:
+def _coerce_attr_value(raw_value: str, spec: _AttrSpec, *, field_name: str) -> Any:
     cleaned = raw_value.strip()
     if not cleaned:
         return None
-    if expected_type == "integer":
-        if cleaned.lstrip("-").isdigit():
-            return int(cleaned)
-        return cleaned
-    if expected_type == "number":
+    if spec.expected_type == "integer":
+        if not _STRICT_INT_RE.match(cleaned):
+            raise ValidationError(
+                f"Invalid integer value for attribute '{field_name}': {cleaned!r}",
+                code="invalid_tabular_attribute_value",
+            )
+        return int(cleaned)
+    if spec.expected_type == "number":
         try:
-            return float(cleaned.replace(",", "."))
-        except ValueError:
-            return cleaned
-    if expected_type == "boolean":
+            numeric = float(cleaned.replace(",", "."))
+        except (ValueError, OverflowError) as exc:
+            raise ValidationError(
+                f"Invalid numeric value for attribute '{field_name}': {cleaned!r}",
+                code="invalid_tabular_attribute_value",
+            ) from exc
+        if not math.isfinite(numeric):
+            raise ValidationError(
+                f"Non-finite numeric value for attribute '{field_name}': {cleaned!r}",
+                code="invalid_tabular_attribute_value",
+            )
+        return numeric
+    if spec.expected_type == "boolean":
         lowered = cleaned.lower()
         if lowered in {"true", "1", "yes", "да"}:
             return True
         if lowered in {"false", "0", "no", "нет"}:
             return False
-        return cleaned
+        raise ValidationError(
+            f"Invalid boolean value for attribute '{field_name}': {cleaned!r}",
+            code="invalid_tabular_attribute_value",
+        )
+    if spec.enum_values is not None and cleaned not in spec.enum_values:
+        raise ValidationError(
+            f"Value {cleaned!r} is not allowed for enum attribute '{field_name}'",
+            code="invalid_tabular_attribute_value",
+        )
     return cleaned
 
 
 def _row_to_canonical_quote(row: Mapping[str, str]) -> str:
     parts = [f"{k}: {v}" for k, v in row.items() if v]
-    return "; ".join(parts)
+    return "; ".join(parts).replace("\r\n", "\n")
 
 
-def _lookup_first(normalized_row: Mapping[str, str], aliases: frozenset[str]) -> str:
+def _lookup_first(normalized_row: Mapping[str, str], aliases: Sequence[str]) -> str:
     for alias in aliases:
         val = normalized_row.get(alias)
         if val:
@@ -169,7 +240,8 @@ def map_tabular_rows_to_extraction(
     schema_config: Mapping[str, Any],
 ) -> ChunkExtractionResult:
     """Deterministically map CSV/XLSX/JSON rows to structured prosopography entities."""
-    attr_types = _extract_attr_types(schema_config)
+    attr_specs = _extract_attr_specs(schema_config)
+    default_spec = _AttrSpec(expected_type="string")
 
     persons: list[ExtractedPerson] = []
     institutions_by_key: dict[str, ExtractedInstitution] = {}
@@ -183,7 +255,7 @@ def map_tabular_rows_to_extraction(
         normalized_row: dict[str, str] = {}
         raw_by_norm_key: dict[str, tuple[str, str]] = {}
         for orig_key, orig_val in row.items():
-            clean_val = orig_val.strip()
+            clean_val = orig_val.replace("\r\n", "\n").strip()
             if not clean_val:
                 continue
             norm_key = _normalize_header(orig_key)
@@ -230,13 +302,13 @@ def map_tabular_rows_to_extraction(
             d_max = explicit_d_max
         d_min, d_max = _normalize_pair(d_min, d_max)
 
-        # 3. Custom / extra attributes
+        # 3. Custom / extra attributes (strictly validated against schema_config types)
         attributes: dict[str, Any] = {}
         for norm_key, (orig_key, val) in raw_by_norm_key.items():
             if norm_key in _KNOWN_CORE_ALIASES:
                 continue
-            expected_type = attr_types.get(norm_key, "string")
-            coerced = _coerce_attr_value(val, expected_type)
+            spec = attr_specs.get(norm_key, default_spec)
+            coerced = _coerce_attr_value(val, spec, field_name=orig_key)
             if coerced is not None:
                 attributes[orig_key] = coerced
 
@@ -282,6 +354,7 @@ def map_tabular_rows_to_extraction(
                     ExtractedAffiliation(
                         person_surname=surname,
                         person_given_name=given_name,
+                        person_patronymic=patronymic,
                         institution_name=inst_name,
                         role_title=role_title,
                         start_year=p_start,
@@ -301,6 +374,7 @@ def map_tabular_rows_to_extraction(
                     quote=quote,
                     person_surname=surname or None,
                     person_given_name=given_name,
+                    person_patronymic=patronymic,
                     institution_name=inst_name or None,
                     year_start=p_start,
                     year_end=p_end,
@@ -320,6 +394,7 @@ def map_tabular_rows_to_extraction(
                     quote=quote,
                     person_surname=surname,
                     person_given_name=given_name,
+                    person_patronymic=patronymic,
                     institution_name=inst_name or None,
                     year_start=p_start or b_min,
                     year_end=p_end or d_max,
