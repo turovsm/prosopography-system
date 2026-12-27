@@ -113,7 +113,7 @@ async def test_llm_extraction_sellers_provenance_quota_and_tabular_import(
                 actor_user_id=user_id,
                 filename="borovkov.txt",
                 mime_type="text/plain",
-                content=raw_text.encode("utf-8"),
+                content=raw_text.encode(),
                 title="Алфавит Боровкова",
                 chunking_strategy=ChunkingStrategy.PARAGRAPH,
             )
@@ -154,6 +154,7 @@ async def test_llm_extraction_sellers_provenance_quota_and_tabular_import(
                 ExtractedAffiliation(
                     person_surname="Волконский",
                     person_given_name="Сергей",
+                    person_patronymic="Григорьевич",
                     institution_name="Южное общество",
                     role_title="член",
                     start_year=1820,
@@ -167,6 +168,7 @@ async def test_llm_extraction_sellers_provenance_quota_and_tabular_import(
                     quote="сослан на каторгу в Сибирь в 1826 году",
                     person_surname="Волконский",
                     person_given_name="Сергей",
+                    person_patronymic="Григорьевич",
                     year_start=1826,
                     year_end=1826,
                     confidence=0.95,
@@ -176,8 +178,10 @@ async def test_llm_extraction_sellers_provenance_quota_and_tabular_import(
                 ExtractedRelation(
                     source_surname="Пестель",
                     source_given_name="Павел",
+                    source_patronymic="Иванович",
                     target_surname="Волконский",
                     target_given_name="Сергей",
+                    target_patronymic="Григорьевич",
                     relation_type="co_member",
                     quote="соратник Волконского",
                     weight=1.0,
@@ -200,7 +204,7 @@ async def test_llm_extraction_sellers_provenance_quota_and_tabular_import(
         assert summary.persons_created == 2
         assert summary.institutions_linked == 1
         assert summary.affiliations_created == 1
-        assert summary.factoids_created == 1
+        assert summary.factoids_created == 2  # 1 exile factoid + 1 social_tie relation factoid
         assert summary.provenance_spans_created == 1
         assert summary.relations_created == 1
 
@@ -232,9 +236,10 @@ async def test_llm_extraction_sellers_provenance_quota_and_tabular_import(
                     select(FactoidModel).where(FactoidModel.workspace_id == ws_id)
                 )
             ).all()
-            assert len(factoids) == 1
-            assert factoids[0].person_id is not None
-            assert factoids[0].original_person_id == factoids[0].person_id
+            assert len(factoids) == 2
+            exile_factoid = next(f for f in factoids if f.factoid_type == "exile")
+            assert exile_factoid.person_id is not None
+            assert exile_factoid.original_person_id == exile_factoid.person_id
 
             spans = (
                 await uow.session.scalars(
@@ -252,11 +257,45 @@ async def test_llm_extraction_sellers_provenance_quota_and_tabular_import(
                 )
             ).all()
             assert len(relations) == 1
+            assert relations[0].factoid_id is not None
 
-        # 3. Deterministic CSV tabular import (adds 1 more person -> total 3)
+        # 3. Reprocessing with 0 relations cleans up old relations and reuses persons under quota=2
+        reprocess_uc = ProcessDocumentExtractionUseCase(
+            uow_factory=live_container.create_uow,
+            llm_extractor=_StubLLMExtractor(
+                ChunkExtractionResult(
+                    persons=stub_result.persons,
+                    factoids=stub_result.factoids,
+                    relations=(),
+                )
+            ),
+            text_processor=live_container.cpp_text_processor,
+            free_max_persons=2,
+            pro_max_persons=100,
+            max_quote_chars=live_container.settings.cpp.max_quote_chars,
+            max_quotes_per_batch=live_container.settings.cpp.max_quotes_per_batch,
+        )
+        reprocessed = await reprocess_uc.execute(
+            workspace_id=ws_id,
+            document_id=doc_id,
+            reprocess=True,
+        )
+        assert reprocessed.persons_created == 0
+        assert reprocessed.relations_created == 0
+
+        async with SqlAlchemyUnitOfWork(live_container.db_manager.sessionmaker) as uow:
+            remaining_relations = (
+                await uow.session.scalars(
+                    select(PersonRelationModel).where(PersonRelationModel.workspace_id == ws_id)
+                )
+            ).all()
+            assert len(remaining_relations) == 0
+
+        # 4. Deterministic CSV tabular import with embedded CRLF (adds 1 more person -> total 3)
         csv_bytes = (
-            "ФИО,год_рождения,полк,должность,сословие,крестьяне\n"
-            "Трубецкой Сергей Петрович,1790,Преображенский полк,полковник,князь,800\n"
+            "ФИО,год_рождения,полк,должность,сословие,крестьяне,событие\n"
+            '"Трубецкой Сергей Петрович",1790,"Преображенский полк",полковник,князь,800,'
+            '"Участник кампании\r\n1812 года"\n'
         ).encode()
 
         tabular_uc = ImportTabularDocumentUseCase(
@@ -288,7 +327,7 @@ async def test_llm_extraction_sellers_provenance_quota_and_tabular_import(
         assert tabular_res.extraction.persons_created == 1
         assert tabular_res.extraction.provenance_spans_created == 1
 
-        # 4. Person quota enforcement rejects a new document when limit (3) is already reached
+        # 5. Person quota enforcement rejects a new document when limit (3) is already reached
         over_quota_csv = "surname,birth_year\nРылеев,1795\n".encode()
         tight_tabular_uc = ImportTabularDocumentUseCase(
             uow_factory=live_container.create_uow,
@@ -325,6 +364,126 @@ async def test_llm_extraction_sellers_provenance_quota_and_tabular_import(
                 )
             ).all()
             assert len(docs) == 2
+    finally:
+        async with SqlAlchemyUnitOfWork(live_container.db_manager.sessionmaker) as uow:
+            await uow.session.execute(delete(WorkspaceModel).where(WorkspaceModel.id == ws_id))
+            await uow.session.execute(delete(UserModel).where(UserModel.id == user_id))
+            await uow.commit()
+
+
+@pytest.mark.asyncio
+async def test_distinct_patronymics_conflicting_given_names_metadata_merge_and_quote_budget(
+    live_container: AppContainer,
+) -> None:
+    user_id = uuid4()
+    ws_id = uuid4()
+    suffix = uuid4().hex[:8]
+
+    try:
+        async with SqlAlchemyUnitOfWork(live_container.db_manager.sessionmaker) as uow:
+            uow.session.add(
+                UserModel(
+                    id=user_id,
+                    email=f"identity-{suffix}@example.com",
+                    password_hash="hash",
+                    full_name="Историк",
+                    role=UserRole.PRO,
+                )
+            )
+            await uow.session.flush()
+            uow.session.add(
+                WorkspaceModel(
+                    id=ws_id,
+                    owner_id=user_id,
+                    slug=f"ws-id-{suffix}",
+                    name="Идентичность",
+                    schema_config_json={"attributes": ["estate"]},
+                )
+            )
+            await uow.commit()
+
+        raw_text = (
+            "Иванов Иван Иванович служил в полку. "
+            "Иванов Иван Петрович (1792) из дворянства. "
+            "Иванов Пётр учился в университете."
+        )
+        upload_uc = live_container.build_upload_document_use_case()
+        uploaded = await upload_uc.execute(
+            UploadDocumentInput(
+                workspace_id=ws_id,
+                actor_user_id=user_id,
+                filename="identities.txt",
+                mime_type="text/plain",
+                content=raw_text.encode(),
+            )
+        )
+        doc_id = uploaded.document.id
+
+        stub_result = ChunkExtractionResult(
+            persons=(
+                ExtractedPerson(surname="Иванов", given_name="Иван", patronymic="Иванович"),
+                ExtractedPerson(surname="Иванов", given_name="Иван", patronymic="Петрович"),
+                # Repeated occurrence adds birth year + custom attribute to Иван Петрович
+                ExtractedPerson(
+                    surname="Иванов",
+                    given_name="Иван",
+                    patronymic="Петрович",
+                    birth_year_min=1792,
+                    birth_year_max=1792,
+                    attributes={"estate": "дворянство"},
+                ),
+            ),
+            affiliations=(
+                # Conflicting given_name ("Пётр") must create a new person, not attach to Иван
+                ExtractedAffiliation(
+                    person_surname="Иванов",
+                    person_given_name="Пётр",
+                    institution_name="Московский университет",
+                ),
+            ),
+            factoids=(
+                # Quote longer than max_quote_chars=15 must stay unanchored
+                ExtractedFactoid(
+                    factoid_type="career",
+                    summary="Длинная цитата сверх лимита",
+                    quote="Иванов Иван Иванович служил в полку.",
+                    person_surname="Иванов",
+                    person_given_name="Иван",
+                    person_patronymic="Иванович",
+                ),
+            ),
+        )
+
+        extract_uc = ProcessDocumentExtractionUseCase(
+            uow_factory=live_container.create_uow,
+            llm_extractor=_StubLLMExtractor(stub_result),
+            text_processor=live_container.cpp_text_processor,
+            free_max_persons=10,
+            pro_max_persons=100,
+            max_quote_chars=15,
+            max_quotes_per_batch=10,
+        )
+        summary = await extract_uc.execute(workspace_id=ws_id, document_id=doc_id)
+
+        assert summary.persons_created == 3
+        assert summary.affiliations_created == 1
+        assert summary.factoids_created == 1
+        assert summary.provenance_spans_created == 0  # Over-budget quote left unanchored
+
+        async with SqlAlchemyUnitOfWork(live_container.db_manager.sessionmaker) as uow:
+            persons = (
+                await uow.session.scalars(
+                    select(PersonModel).where(PersonModel.workspace_id == ws_id)
+                )
+            ).all()
+            by_name = {(p.surname, p.given_name, p.patronymic): p for p in persons}
+            assert ("Иванов", "Иван", "Иванович") in by_name
+            assert ("Иванов", "Иван", "Петрович") in by_name
+            assert ("Иванов", "Пётр", "") in by_name
+
+            petrovich = by_name[("Иванов", "Иван", "Петрович")]
+            assert petrovich.birth_year_min == 1792
+            assert petrovich.attributes_json == {"estate": "дворянство"}
     finally:
         async with SqlAlchemyUnitOfWork(live_container.db_manager.sessionmaker) as uow:
             await uow.session.execute(delete(WorkspaceModel).where(WorkspaceModel.id == ws_id))

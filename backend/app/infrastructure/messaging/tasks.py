@@ -2,7 +2,10 @@ import asyncio
 from typing import Any
 from uuid import UUID
 
+from celery.exceptions import SoftTimeLimitExceeded
+
 from app.core.config import get_settings
+from app.domain.value_objects.common import DocumentStatus
 from app.infrastructure.messaging.celery_app import (
     EXTRACT_DOCUMENT_TASK_NAME,
     celery_app,
@@ -41,6 +44,26 @@ async def _run_document_extraction(
         await container.shutdown()
 
 
+async def _reconcile_timeout_status(*, workspace_id: UUID, document_id: UUID) -> None:
+    from app.core.container import AppContainer
+
+    container = AppContainer(get_settings())
+    await container.startup()
+    try:
+        async with container.create_uow() as uow:
+            doc = await uow.documents.get_by_id(workspace_id, document_id)
+            if doc is not None and doc.status is DocumentStatus.EXTRACTING:
+                await uow.documents.update_status(
+                    workspace_id,
+                    document_id,
+                    status=DocumentStatus.FAILED,
+                    error_message="Document extraction exceeded Celery soft time limit",
+                )
+                await uow.commit()
+    finally:
+        await container.shutdown()
+
+
 @celery_app.task(name=EXTRACT_DOCUMENT_TASK_NAME)  # type: ignore[untyped-decorator]
 def extract_document_task(
     *,
@@ -50,10 +73,16 @@ def extract_document_task(
     reprocess: bool = False,
 ) -> dict[str, Any]:
     _ = actor_user_id
-    return asyncio.run(
-        _run_document_extraction(
-            workspace_id=UUID(workspace_id),
-            document_id=UUID(document_id),
-            reprocess=reprocess,
+    ws_uuid = UUID(workspace_id)
+    doc_uuid = UUID(document_id)
+    try:
+        return asyncio.run(
+            _run_document_extraction(
+                workspace_id=ws_uuid,
+                document_id=doc_uuid,
+                reprocess=reprocess,
+            )
         )
-    )
+    except SoftTimeLimitExceeded:
+        asyncio.run(_reconcile_timeout_status(workspace_id=ws_uuid, document_id=doc_uuid))
+        raise

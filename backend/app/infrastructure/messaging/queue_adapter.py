@@ -68,6 +68,7 @@ class CeleryTaskQueueAdapter:
                 "reprocess": reprocess,
             },
             queue=queue_name,
+            retry=False,
         )
         return str(result.id)
 
@@ -104,36 +105,33 @@ class CeleryTaskQueueAdapter:
     def _inspect_workers_sync(self) -> tuple[dict[str, int], dict[str, int]]:
         workers_by_queue: dict[str, int] = {}
         active_by_queue: dict[str, int] = {}
-        try:
-            inspector = self._get_celery().control.inspect(
-                timeout=self._celery_settings.inspect_timeout_seconds
-            )
-            active_queues: dict[str, list[dict[str, Any]]] | None = inspector.active_queues()
-            if isinstance(active_queues, dict):
-                for queue_defs in active_queues.values():
-                    if not isinstance(queue_defs, list):
-                        continue
-                    seen_for_worker: set[str] = set()
-                    for q_def in queue_defs:
-                        q_name = q_def.get("name") if isinstance(q_def, dict) else None
-                        if isinstance(q_name, str) and q_name not in seen_for_worker:
-                            seen_for_worker.add(q_name)
-                            workers_by_queue[q_name] = workers_by_queue.get(q_name, 0) + 1
+        inspector = self._get_celery().control.inspect(
+            timeout=self._celery_settings.inspect_timeout_seconds
+        )
+        active_queues: dict[str, list[dict[str, Any]]] | None = inspector.active_queues()
+        if isinstance(active_queues, dict):
+            for queue_defs in active_queues.values():
+                if not isinstance(queue_defs, list):
+                    continue
+                seen_for_worker: set[str] = set()
+                for q_def in queue_defs:
+                    q_name = q_def.get("name") if isinstance(q_def, dict) else None
+                    if isinstance(q_name, str) and q_name not in seen_for_worker:
+                        seen_for_worker.add(q_name)
+                        workers_by_queue[q_name] = workers_by_queue.get(q_name, 0) + 1
 
-            active_tasks: dict[str, list[dict[str, Any]]] | None = inspector.active()
-            if isinstance(active_tasks, dict):
-                for task_list in active_tasks.values():
-                    if not isinstance(task_list, list):
+        active_tasks: dict[str, list[dict[str, Any]]] | None = inspector.active()
+        if isinstance(active_tasks, dict):
+            for task_list in active_tasks.values():
+                if not isinstance(task_list, list):
+                    continue
+                for task in task_list:
+                    if not isinstance(task, dict):
                         continue
-                    for task in task_list:
-                        if not isinstance(task, dict):
-                            continue
-                        delivery = task.get("delivery_info")
-                        q_name = delivery.get("routing_key") if isinstance(delivery, dict) else None
-                        if isinstance(q_name, str):
-                            active_by_queue[q_name] = active_by_queue.get(q_name, 0) + 1
-        except Exception:
-            return {}, {}
+                    delivery = task.get("delivery_info")
+                    q_name = delivery.get("routing_key") if isinstance(delivery, dict) else None
+                    if isinstance(q_name, str):
+                        active_by_queue[q_name] = active_by_queue.get(q_name, 0) + 1
         return workers_by_queue, active_by_queue
 
     async def get_queue_snapshots(self) -> list[QueueSnapshot]:
@@ -156,7 +154,13 @@ class CeleryTaskQueueAdapter:
                 code="queue_unavailable",
             ) from exc
 
-        workers_by_queue, active_by_queue = await asyncio.to_thread(self._inspect_workers_sync)
+        try:
+            workers_by_queue, active_by_queue = await asyncio.to_thread(self._inspect_workers_sync)
+        except Exception as exc:
+            raise ServiceUnavailableError(
+                f"Failed to inspect Celery workers: {type(exc).__name__}",
+                code="queue_inspection_unavailable",
+            ) from exc
 
         return [
             QueueSnapshot(

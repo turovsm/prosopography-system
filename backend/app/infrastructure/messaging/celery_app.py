@@ -38,7 +38,16 @@ def create_celery_app(settings: Settings | None = None) -> Celery:
         worker_prefetch_multiplier=cfg.celery.worker_prefetch_multiplier,
         task_soft_time_limit=cfg.celery.task_soft_time_limit_seconds,
         task_time_limit=cfg.celery.task_time_limit_seconds,
+        broker_connection_retry=False,
         broker_connection_retry_on_startup=True,
+        broker_transport_options={
+            "socket_timeout": cfg.redis.socket_timeout_seconds,
+            "socket_connect_timeout": cfg.redis.socket_connect_timeout_seconds,
+        },
+        result_backend_transport_options={
+            "socket_timeout": cfg.redis.socket_timeout_seconds,
+            "socket_connect_timeout": cfg.redis.socket_connect_timeout_seconds,
+        },
     )
     return app
 

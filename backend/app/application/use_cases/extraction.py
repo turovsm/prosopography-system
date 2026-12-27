@@ -1,6 +1,8 @@
+import asyncio
 import hashlib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -25,6 +27,7 @@ from app.domain.exceptions import (
     ConflictError,
     ForbiddenError,
     NotFoundError,
+    ServiceUnavailableError,
     ValidationError,
 )
 from app.domain.ports.compute import QuoteMatchResult, TextProcessorPort
@@ -55,6 +58,7 @@ _MAX_INSTITUTION_NAME_CHARS = 300
 _MAX_TYPE_CHARS = 100
 _MAX_LOCATION_CHARS = 255
 _MAX_ROLE_TITLE_CHARS = 255
+_DEFAULT_CLAIM_STALE_SECONDS = 1200
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +76,16 @@ class _PersistenceCounters:
     factoids_created: int = 0
     provenance_spans_created: int = 0
     relations_created: int = 0
+
+
+def _unanchored_match() -> QuoteMatchResult:
+    return QuoteMatchResult(
+        found=False,
+        char_start=0,
+        char_end=0,
+        edit_distance=0,
+        similarity=0.0,
+    )
 
 
 def _resolve_max_persons_per_workspace(
@@ -137,17 +151,34 @@ def _match_quotes_batched(
     max_quote_chars: int,
     max_quotes_per_batch: int,
 ) -> tuple[QuoteMatchResult, ...]:
+    """Match quotes within max_quote_chars; leave over-budget quotes unanchored."""
     if not quotes:
         return ()
-    results: list[QuoteMatchResult] = []
-    for start in range(0, len(quotes), max_quotes_per_batch):
-        batch = [q[:max_quote_chars] for q in quotes[start : start + max_quotes_per_batch]]
-        results.extend(text_processor.find_quotes_batch(chunk_text, batch))
+
+    results: list[QuoteMatchResult] = [_unanchored_match() for _ in quotes]
+    eligible: list[tuple[int, str]] = [
+        (idx, q) for idx, q in enumerate(quotes) if q and len(q) <= max_quote_chars
+    ]
+    for start in range(0, len(eligible), max_quotes_per_batch):
+        batch_slice = eligible[start : start + max_quotes_per_batch]
+        batch_quotes = [q for _, q in batch_slice]
+        matched = text_processor.find_quotes_batch(chunk_text, batch_quotes)
+        for (orig_idx, _), match_res in zip(batch_slice, matched, strict=False):
+            results[orig_idx] = match_res
     return tuple(results)
 
 
+def _merge_year_range(existing: YearRange, incoming: YearRange) -> tuple[YearRange, bool]:
+    new_min = existing.min_year if existing.min_year is not None else incoming.min_year
+    new_max = existing.max_year if existing.max_year is not None else incoming.max_year
+    if new_min is not None and new_max is not None and new_min > new_max:
+        return existing, False
+    merged = YearRange(min_year=new_min, max_year=new_max)
+    return merged, merged != existing
+
+
 class _PersonRegistry:
-    """In-document deduplication & lookup table for persons created during one extraction run."""
+    """In-document deduplication & lookup table keyed on (surname, given_name, patronymic)."""
 
     def __init__(
         self,
@@ -156,14 +187,19 @@ class _PersonRegistry:
         text_processor: TextProcessorPort,
         max_persons: int,
         existing_count: int,
+        seed_persons: Sequence[Person] = (),
     ) -> None:
         self._workspace_id = workspace_id
         self._text_processor = text_processor
         self._max_persons = max_persons
         self._existing_count = existing_count
-        self._by_full_key: dict[tuple[str, str], Person] = {}
+        self._by_identity: dict[tuple[str, str, str], Person] = {}
+        self._by_surname_given: dict[tuple[str, str], list[Person]] = {}
         self._by_surname: dict[str, list[Person]] = {}
         self.created_count = 0
+
+        for person in seed_persons:
+            self._index_person(person)
 
     def _norm(self, value: str) -> str:
         stripped = value.strip()
@@ -171,23 +207,70 @@ class _PersonRegistry:
             return ""
         return self._text_processor.normalize_historical_ru(stripped)[:_MAX_SURNAME_CHARS]
 
-    def lookup(self, surname: str | None, given_name: str = "") -> Person | None:
+    def _index_person(self, person: Person) -> None:
+        s_norm = person.surname_normalized or self._norm(person.surname)
+        g_norm = self._norm(person.given_name)
+        p_norm = self._norm(person.patronymic)
+        identity_key = (s_norm, g_norm, p_norm)
+        if identity_key in self._by_identity:
+            return
+        self._by_identity[identity_key] = person
+        self._by_surname_given.setdefault((s_norm, g_norm), []).append(person)
+        self._by_surname.setdefault(s_norm, []).append(person)
+
+    def _replace_indexed(self, key: tuple[str, str, str], updated: Person) -> None:
+        self._by_identity[key] = updated
+        s_norm, g_norm, _ = key
+        sg_list = self._by_surname_given.get((s_norm, g_norm), [])
+        for idx, item in enumerate(sg_list):
+            if item.id == updated.id:
+                sg_list[idx] = updated
+                break
+        s_list = self._by_surname.get(s_norm, [])
+        for idx, item in enumerate(s_list):
+            if item.id == updated.id:
+                s_list[idx] = updated
+                break
+
+    def lookup(
+        self,
+        surname: str | None,
+        given_name: str = "",
+        patronymic: str = "",
+    ) -> Person | None:
         if not surname:
             return None
         s_norm = self._norm(surname)
         if not s_norm:
             return None
         g_norm = self._norm(given_name)
-        exact = self._by_full_key.get((s_norm, g_norm))
+        p_norm = self._norm(patronymic)
+
+        exact = self._by_identity.get((s_norm, g_norm, p_norm))
         if exact is not None:
             return exact
-        if g_norm:
-            no_given = self._by_full_key.get((s_norm, ""))
-            if no_given is not None:
-                return no_given
-        candidates = self._by_surname.get(s_norm, [])
-        if len(candidates) == 1:
-            return candidates[0]
+
+        # If patronymic is omitted, allow matching a unique (surname, given_name) entry.
+        if g_norm and not p_norm:
+            sg_candidates = self._by_surname_given.get((s_norm, g_norm), [])
+            if len(sg_candidates) == 1:
+                return sg_candidates[0]
+            return None
+
+        # If both given_name and patronymic are present, never match a different patronymic;
+        # only fall back to an unambiguous patronymic-less record with the same given_name.
+        if g_norm and p_norm:
+            sg_candidates = self._by_surname_given.get((s_norm, g_norm), [])
+            if len(sg_candidates) == 1 and not self._norm(sg_candidates[0].patronymic):
+                return sg_candidates[0]
+            return None
+
+        # Unique-surname fallback is allowed ONLY when both given_name and patronymic are omitted.
+        if not g_norm and not p_norm:
+            s_candidates = self._by_surname.get(s_norm, [])
+            if len(s_candidates) == 1:
+                return s_candidates[0]
+
         return None
 
     async def get_or_create(
@@ -199,8 +282,46 @@ class _PersonRegistry:
         if not s_norm:
             return None
         g_norm = self._norm(extracted.given_name)
-        existing = self._by_full_key.get((s_norm, g_norm))
+        p_norm = self._norm(extracted.patronymic)
+        key = (s_norm, g_norm, p_norm)
+
+        existing = self._by_identity.get(key)
         if existing is not None:
+            changed = False
+            merged_birth, birth_changed = _merge_year_range(
+                existing.birth,
+                YearRange(min_year=extracted.birth_year_min, max_year=extracted.birth_year_max),
+            )
+            if birth_changed:
+                existing.birth = merged_birth
+                changed = True
+
+            merged_death, death_changed = _merge_year_range(
+                existing.death,
+                YearRange(min_year=extracted.death_year_min, max_year=extracted.death_year_max),
+            )
+            if death_changed:
+                existing.death = merged_death
+                changed = True
+
+            if extracted.attributes:
+                merged_attrs = dict(existing.attributes)
+                for attr_key, attr_val in extracted.attributes.items():
+                    if attr_val is None or (isinstance(attr_val, str) and not attr_val.strip()):
+                        continue
+                    current_val = merged_attrs.get(attr_key)
+                    if current_val is None or (
+                        isinstance(current_val, str) and not current_val.strip()
+                    ):
+                        merged_attrs[attr_key] = attr_val
+                        changed = True
+                if changed:
+                    existing.attributes = merged_attrs
+
+            if changed:
+                updated = await uow.prosopography.update_person(existing)
+                self._replace_indexed(key, updated)
+                return updated
             return existing
 
         if (
@@ -235,8 +356,7 @@ class _PersonRegistry:
                 attributes=dict(extracted.attributes),
             )
         )
-        self._by_full_key[(s_norm, g_norm)] = person
-        self._by_surname.setdefault(s_norm, []).append(person)
+        self._index_person(person)
         self.created_count += 1
         return person
 
@@ -293,13 +413,18 @@ async def _persist_extraction_unit(
 
     # 3. Affiliations
     for aff in extraction.affiliations:
-        person = person_registry.lookup(aff.person_surname, aff.person_given_name)
+        person = person_registry.lookup(
+            aff.person_surname,
+            aff.person_given_name,
+            aff.person_patronymic,
+        )
         if person is None:
             person = await person_registry.get_or_create(
                 uow,
                 ExtractedPerson(
                     surname=aff.person_surname,
                     given_name=aff.person_given_name,
+                    patronymic=aff.person_patronymic,
                 ),
             )
         institution = await _get_or_create_inst(aff.institution_name)
@@ -321,13 +446,18 @@ async def _persist_extraction_unit(
     # 4. Factoids + Provenance Spans
     spans_to_insert: list[ProvenanceSpan] = []
     for factoid_item, quote_match in zip(extraction.factoids, factoid_matches, strict=False):
-        person = person_registry.lookup(factoid_item.person_surname, factoid_item.person_given_name)
+        person = person_registry.lookup(
+            factoid_item.person_surname,
+            factoid_item.person_given_name,
+            factoid_item.person_patronymic,
+        )
         if person is None and factoid_item.person_surname:
             person = await person_registry.get_or_create(
                 uow,
                 ExtractedPerson(
                     surname=factoid_item.person_surname,
                     given_name=factoid_item.person_given_name,
+                    patronymic=factoid_item.person_patronymic,
                 ),
             )
         institution = (
@@ -374,30 +504,64 @@ async def _persist_extraction_unit(
         await uow.prosopography.add_provenance_spans(spans_to_insert)
         counters.provenance_spans_created += len(spans_to_insert)
 
-    # 5. Interpersonal Relations
+    # 5. Interpersonal Relations (each linked to a document-scoped social_tie factoid)
     for rel in extraction.relations:
-        src = person_registry.lookup(rel.source_surname, rel.source_given_name)
+        src = person_registry.lookup(
+            rel.source_surname,
+            rel.source_given_name,
+            rel.source_patronymic,
+        )
         if src is None:
             src = await person_registry.get_or_create(
                 uow,
-                ExtractedPerson(surname=rel.source_surname, given_name=rel.source_given_name),
+                ExtractedPerson(
+                    surname=rel.source_surname,
+                    given_name=rel.source_given_name,
+                    patronymic=rel.source_patronymic,
+                ),
             )
-        tgt = person_registry.lookup(rel.target_surname, rel.target_given_name)
+        tgt = person_registry.lookup(
+            rel.target_surname,
+            rel.target_given_name,
+            rel.target_patronymic,
+        )
         if tgt is None:
             tgt = await person_registry.get_or_create(
                 uow,
-                ExtractedPerson(surname=rel.target_surname, given_name=rel.target_given_name),
+                ExtractedPerson(
+                    surname=rel.target_surname,
+                    given_name=rel.target_given_name,
+                    patronymic=rel.target_patronymic,
+                ),
             )
         if src is None or tgt is None or src.id == tgt.id:
             continue
+
+        rel_type = rel.relation_type.strip()[:_MAX_TYPE_CHARS] or "other"
+        backing_factoid = await uow.prosopography.add_factoid(
+            Factoid(
+                id=uuid4(),
+                workspace_id=workspace_id,
+                document_id=document_id,
+                person_id=src.id,
+                original_person_id=src.id,
+                factoid_type="social_tie",
+                summary=f"{src.surname} — {tgt.surname} ({rel_type})",
+                attributes={"relation_type": rel_type, "target_person_id": str(tgt.id)},
+                confidence=1.0,
+            )
+        )
+        counters.factoids_created += 1
+
         await uow.prosopography.add_relation(
             PersonRelation(
                 id=uuid4(),
                 workspace_id=workspace_id,
                 source_person_id=src.id,
                 target_person_id=tgt.id,
-                relation_type=rel.relation_type.strip()[:_MAX_TYPE_CHARS] or "other",
+                relation_type=rel_type,
                 weight=rel.weight if rel.weight > 0 else 1.0,
+                factoid_id=backing_factoid.id,
             )
         )
         counters.relations_created += 1
@@ -416,6 +580,8 @@ class ProcessDocumentExtractionUseCase:
         pro_max_persons: int,
         max_quote_chars: int,
         max_quotes_per_batch: int,
+        claim_stale_seconds: int = _DEFAULT_CLAIM_STALE_SECONDS,
+        extraction_timeout_seconds: float | None = None,
     ) -> None:
         self._uow_factory = uow_factory
         self._llm_extractor = llm_extractor
@@ -424,18 +590,24 @@ class ProcessDocumentExtractionUseCase:
         self._pro_max_persons = pro_max_persons
         self._max_quote_chars = max_quote_chars
         self._max_quotes_per_batch = max_quotes_per_batch
+        self._claim_stale_seconds = claim_stale_seconds
+        self._extraction_timeout_seconds = extraction_timeout_seconds
 
-    async def _mark_failed(self, workspace_id: UUID, document_id: UUID, error: Exception) -> None:
+    async def _mark_claimed_failed(
+        self,
+        workspace_id: UUID,
+        document_id: UUID,
+        claim_token: datetime,
+        error_message: str,
+    ) -> None:
         async with self._uow_factory() as uow:
-            doc = await uow.documents.get_by_id(workspace_id, document_id)
-            if doc is not None:
-                await uow.documents.update_status(
-                    workspace_id,
-                    document_id,
-                    status=DocumentStatus.FAILED,
-                    error_message=str(error)[:_MAX_ERROR_MESSAGE_CHARS],
-                )
-                await uow.commit()
+            await uow.documents.fail_claimed_extraction(
+                workspace_id,
+                document_id,
+                claim_token=claim_token,
+                error_message=error_message[:_MAX_ERROR_MESSAGE_CHARS],
+            )
+            await uow.commit()
 
     async def execute(
         self,
@@ -445,15 +617,18 @@ class ProcessDocumentExtractionUseCase:
         reprocess: bool = False,
         overrides: LLMOverrideConfig | None = None,
     ) -> ExtractionSummaryDTO:
-        # Phase 1: Load metadata & mark EXTRACTING in a short transaction.
+        # Phase 1: Atomically lock & claim the document in a short transaction.
         async with self._uow_factory() as uow:
             workspace = await uow.workspaces.get_by_id(workspace_id)
             if workspace is None:
                 raise NotFoundError("Workspace not found", code="workspace_not_found")
-            document = await uow.documents.get_by_id(workspace_id, document_id)
-            if document is None:
-                raise NotFoundError("Document not found", code="document_not_found")
-            if document.status is DocumentStatus.COMPLETED and not reprocess:
+            claimed = await uow.documents.claim_for_extraction(
+                workspace_id,
+                document_id,
+                reprocess=reprocess,
+                stale_after_seconds=self._claim_stale_seconds,
+            )
+            if claimed is None:
                 return ExtractionSummaryDTO(
                     document_id=document_id,
                     status=DocumentStatus.COMPLETED,
@@ -465,45 +640,59 @@ class ProcessDocumentExtractionUseCase:
                     relations_created=0,
                     chunks_processed=0,
                 )
+            _document, claim_token = claimed
             chunks = await uow.documents.list_chunks(workspace_id, document_id)
-            await uow.documents.update_status(
-                workspace_id,
-                document_id,
-                status=DocumentStatus.EXTRACTING,
-                error_message=None,
-            )
             await uow.commit()
 
         # Phase 2: Perform slow LLM + Sellers matching outside any DB transaction.
         effective_overrides = overrides or _extract_workspace_llm_overrides(workspace.settings)
         anchored_chunks: list[_AnchoredChunkExtraction] = []
         try:
-            for chunk in chunks:
-                extracted = await self._llm_extractor.extract_chunk(
-                    chunk.text,
-                    schema_config=workspace.schema_config,
-                    overrides=effective_overrides,
-                )
-                quotes = [f.quote for f in extracted.factoids]
-                matches = _match_quotes_batched(
-                    self._text_processor,
-                    chunk.text,
-                    quotes,
-                    max_quote_chars=self._max_quote_chars,
-                    max_quotes_per_batch=self._max_quotes_per_batch,
-                )
-                anchored_chunks.append(
-                    _AnchoredChunkExtraction(
-                        chunk=chunk,
-                        extraction=extracted,
-                        factoid_matches=matches,
+            async with asyncio.timeout(self._extraction_timeout_seconds):
+                for chunk in chunks:
+                    extracted = await self._llm_extractor.extract_chunk(
+                        chunk.text,
+                        schema_config=workspace.schema_config,
+                        overrides=effective_overrides,
                     )
-                )
-        except Exception as exc:
-            await self._mark_failed(workspace_id, document_id, exc)
+                    quotes = [f.quote for f in extracted.factoids]
+                    matches = _match_quotes_batched(
+                        self._text_processor,
+                        chunk.text,
+                        quotes,
+                        max_quote_chars=self._max_quote_chars,
+                        max_quotes_per_batch=self._max_quotes_per_batch,
+                    )
+                    anchored_chunks.append(
+                        _AnchoredChunkExtraction(
+                            chunk=chunk,
+                            extraction=extracted,
+                            factoid_matches=matches,
+                        )
+                    )
+        except TimeoutError as exc:
+            await self._mark_claimed_failed(
+                workspace_id,
+                document_id,
+                claim_token,
+                "Document extraction timed out",
+            )
+            raise ServiceUnavailableError(
+                "Document extraction exceeded time limit",
+                code="extraction_timeout",
+            ) from exc
+        except BaseException as exc:
+            error_msg = (
+                "Document extraction cancelled or interrupted by worker timeout"
+                if isinstance(exc, asyncio.CancelledError)
+                else str(exc)
+            )
+            await asyncio.shield(
+                self._mark_claimed_failed(workspace_id, document_id, claim_token, error_msg)
+            )
             raise
 
-        # Phase 3: Atomically enforce owner-locked person quota and persist all entities.
+        # Phase 3: Re-verify claim, enforce owner-locked person quota, and persist atomically.
         counters = _PersistenceCounters()
         try:
             async with self._uow_factory() as uow:
@@ -511,7 +700,23 @@ class ProcessDocumentExtractionUseCase:
                 if owner is None:
                     raise NotFoundError("Workspace owner not found", code="user_not_found")
 
+                still_owned = await uow.documents.verify_extraction_claim(
+                    workspace_id,
+                    document_id,
+                    claim_token=claim_token,
+                )
+                if not still_owned:
+                    raise ConflictError(
+                        "Extraction claim was superseded by another worker",
+                        code="extraction_claim_lost",
+                    )
+
+                prior_persons: list[Person] = []
                 if reprocess:
+                    prior_persons = await uow.prosopography.list_persons_for_document(
+                        workspace_id,
+                        document_id,
+                    )
                     await uow.prosopography.delete_document_extractions(workspace_id, document_id)
 
                 max_persons = _resolve_max_persons_per_workspace(
@@ -526,6 +731,7 @@ class ProcessDocumentExtractionUseCase:
                     text_processor=self._text_processor,
                     max_persons=max_persons,
                     existing_count=existing_persons,
+                    seed_persons=prior_persons,
                 )
                 institution_cache: dict[str, Institution] = {}
 
@@ -552,8 +758,19 @@ class ProcessDocumentExtractionUseCase:
                     error_message=None,
                 )
                 await uow.commit()
-        except Exception as exc:
-            await self._mark_failed(workspace_id, document_id, exc)
+        except ConflictError as exc:
+            if exc.code != "extraction_claim_lost":
+                await self._mark_claimed_failed(workspace_id, document_id, claim_token, str(exc))
+            raise
+        except BaseException as exc:
+            error_msg = (
+                "Document extraction cancelled during persistence"
+                if isinstance(exc, asyncio.CancelledError)
+                else str(exc)
+            )
+            await asyncio.shield(
+                self._mark_claimed_failed(workspace_id, document_id, claim_token, error_msg)
+            )
             raise
 
         return ExtractionSummaryDTO(
@@ -705,15 +922,7 @@ class ImportTabularDocumentUseCase:
                     )
                     search_cursor = idx + len(factoid.quote)
                 else:
-                    factoid_matches.append(
-                        QuoteMatchResult(
-                            found=False,
-                            char_start=0,
-                            char_end=0,
-                            edit_distance=0,
-                            similarity=0.0,
-                        )
-                    )
+                    factoid_matches.append(_unanchored_match())
 
             max_persons = _resolve_max_persons_per_workspace(
                 owner,
@@ -786,6 +995,11 @@ class EnqueueDocumentExtractionUseCase:
             document = await uow.documents.get_by_id(workspace_id, document_id)
             if document is None:
                 raise NotFoundError("Document not found", code="document_not_found")
+            if document.status is DocumentStatus.COMPLETED and not reprocess:
+                raise ConflictError(
+                    "Document has already been extracted; pass reprocess=true to re-run",
+                    code="document_already_completed",
+                )
             if document.status is DocumentStatus.EXTRACTING and not reprocess:
                 raise ConflictError(
                     "Document extraction is already in progress",

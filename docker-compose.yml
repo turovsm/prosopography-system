@@ -51,8 +51,13 @@ services:
     environment:
       DB__HOST: postgres
       DB__PORT: "5432"
+      DB__USER: ${DB__USER:-prosopo}
+      DB__PASSWORD: ${DB__PASSWORD:-prosopo_dev_password}
+      DB__NAME: ${DB__NAME:-prosopography}
       REDIS__HOST: redis
       REDIS__PORT: "6379"
+      REDIS__PASSWORD: ${REDIS__PASSWORD:-}
+      LLM__BASE_URL: ${COMPOSE_WORKER_LLM_BASE_URL:-http://host.docker.internal:8001/v1}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:

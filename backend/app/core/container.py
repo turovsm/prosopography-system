@@ -209,6 +209,8 @@ class AppContainer:
         return DeleteWorkspaceDocumentUseCase(uow_factory=self.create_uow)
 
     def build_process_document_extraction_use_case(self) -> ProcessDocumentExtractionUseCase:
+        soft_limit = self.settings.celery.task_soft_time_limit_seconds
+        extraction_timeout = float(max(1, soft_limit - 15))
         return ProcessDocumentExtractionUseCase(
             uow_factory=self.create_uow,
             llm_extractor=self.llm_extractor,
@@ -217,6 +219,8 @@ class AppContainer:
             pro_max_persons=self.settings.quota.pro_max_persons_per_workspace,
             max_quote_chars=self.settings.cpp.max_quote_chars,
             max_quotes_per_batch=self.settings.cpp.max_quotes_per_batch,
+            claim_stale_seconds=self.settings.celery.task_time_limit_seconds,
+            extraction_timeout_seconds=extraction_timeout,
         )
 
     def build_import_tabular_document_use_case(self) -> ImportTabularDocumentUseCase:
