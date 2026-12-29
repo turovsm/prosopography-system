@@ -54,6 +54,8 @@ class PersonModel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint("merged_into_id IS NULL OR merged_into_id <> id", name="no_self_merge"),
         Index("ix_persons_workspace_phonetic", "workspace_id", "surname_phonetic"),
         Index("ix_persons_workspace_surname_norm", "workspace_id", "surname_normalized"),
+        Index("ix_persons_workspace_given_norm", "workspace_id", "given_name_normalized"),
+        Index("ix_persons_workspace_patronymic_norm", "workspace_id", "patronymic_normalized"),
         Index("ix_persons_workspace_active", "workspace_id", "is_merged"),
     )
 
@@ -72,6 +74,8 @@ class PersonModel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     given_name: Mapped[str] = mapped_column(String(200), nullable=False, default="")
     patronymic: Mapped[str] = mapped_column(String(200), nullable=False, default="")
     surname_normalized: Mapped[str] = mapped_column(String(200), nullable=False)
+    given_name_normalized: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    patronymic_normalized: Mapped[str] = mapped_column(String(200), nullable=False, default="")
     surname_phonetic: Mapped[str] = mapped_column(String(64), nullable=False)
     birth_year_min: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
     birth_year_max: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)

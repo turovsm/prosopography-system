@@ -332,7 +332,9 @@ class _PersonRegistry:
                 surname=extracted.surname.strip()[:_MAX_SURNAME_CHARS],
                 given_name=extracted.given_name.strip()[:_MAX_SURNAME_CHARS],
                 patronymic=extracted.patronymic.strip()[:_MAX_SURNAME_CHARS],
+                given_name_normalized=g_norm,
                 surname_normalized=s_norm,
+                patronymic_normalized=p_norm,
                 surname_phonetic=phonetic,
                 birth=YearRange(
                     min_year=extracted.birth_year_min,

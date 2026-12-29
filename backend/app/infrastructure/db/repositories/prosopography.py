@@ -226,8 +226,8 @@ class SqlAlchemyProsopographyRepository:
             filters.append(
                 or_(
                     PersonModel.surname_normalized.ilike(pattern, escape="\\"),
-                    PersonModel.given_name.ilike(pattern, escape="\\"),
-                    PersonModel.patronymic.ilike(pattern, escape="\\"),
+                    PersonModel.given_name_normalized.ilike(pattern, escape="\\"),
+                    PersonModel.patronymic_normalized.ilike(pattern, escape="\\"),
                 )
             )
         if birth_year_from is not None:
@@ -267,7 +267,9 @@ class SqlAlchemyProsopographyRepository:
             surname=person.surname,
             given_name=person.given_name,
             patronymic=person.patronymic,
+            given_name_normalized=person.given_name_normalized,
             surname_normalized=person.surname_normalized,
+            patronymic_normalized=person.patronymic_normalized,
             surname_phonetic=person.surname_phonetic,
             birth_year_min=person.birth.min_year,
             birth_year_max=person.birth.max_year,
@@ -293,7 +295,9 @@ class SqlAlchemyProsopographyRepository:
         model.surname = person.surname
         model.given_name = person.given_name
         model.patronymic = person.patronymic
+        model.given_name_normalized = person.given_name_normalized
         model.surname_normalized = person.surname_normalized
+        model.patronymic_normalized = person.patronymic_normalized
         model.surname_phonetic = person.surname_phonetic
         model.birth_year_min = person.birth.min_year
         model.birth_year_max = person.birth.max_year
@@ -590,6 +594,25 @@ class SqlAlchemyProsopographyRepository:
             offset=offset,
             mapper=factoid_to_domain,
         )
+
+    async def list_factoids_by_ids(
+        self,
+        workspace_id: UUID,
+        factoid_ids: Sequence[UUID],
+    ) -> list[Factoid]:
+        unique_ids = list(dict.fromkeys(factoid_ids))
+        if not unique_ids:
+            return []
+        results: list[Factoid] = []
+        for start in range(0, len(unique_ids), _DOCUMENT_PERSON_LINK_BATCH_SIZE):
+            batch = unique_ids[start : start + _DOCUMENT_PERSON_LINK_BATCH_SIZE]
+            stmt = select(FactoidModel).where(
+                FactoidModel.workspace_id == workspace_id,
+                FactoidModel.id.in_(batch),
+            )
+            rows = (await self._session.scalars(stmt)).all()
+            results.extend(factoid_to_domain(row) for row in rows)
+        return results
 
     async def add_factoid(self, factoid: Factoid) -> Factoid:
         model = FactoidModel(

@@ -54,7 +54,7 @@ _MAX_SUMMARY_CHARS = 4000
 _MAX_ATTR_KEY_CHARS = 64
 _MAX_ATTR_COUNT = 100
 _DETAIL_RELATED_LIMIT = 500
-_PROVENANCE_FACTOID_PAGE_SIZE = 500
+_MAX_PG_INT32 = 2_147_483_647
 
 
 def resolve_unset[T](incoming: T | Unset, current: T) -> T:
@@ -87,8 +87,16 @@ def validate_confidence(confidence: float) -> float:
     return float(confidence)
 
 
-def _require_non_empty_text(value: str, *, field_name: str, max_len: int) -> str:
+def _require_non_empty_text(
+    value: str,
+    *,
+    field_name: str,
+    max_len: int,
+    lowercase: bool = False,
+) -> str:
     cleaned = value.strip()
+    if lowercase:
+        cleaned = cleaned.lower()
     if not cleaned:
         raise ValidationError(f"'{field_name}' must not be empty", code=f"empty_{field_name}")
     if len(cleaned) > max_len:
@@ -99,8 +107,16 @@ def _require_non_empty_text(value: str, *, field_name: str, max_len: int) -> str
     return cleaned
 
 
-def _clean_optional_text(value: str, *, field_name: str, max_len: int) -> str:
+def _clean_optional_text(
+    value: str,
+    *,
+    field_name: str,
+    max_len: int,
+    lowercase: bool = False,
+) -> str:
     cleaned = value.strip()
+    if lowercase:
+        cleaned = cleaned.lower()
     if len(cleaned) > max_len:
         raise ValidationError(
             f"'{field_name}' must not exceed {max_len} characters",
@@ -110,22 +126,6 @@ def _clean_optional_text(value: str, *, field_name: str, max_len: int) -> str:
 
 
 def _validate_declared_attr(key: str, value: Any, spec: AttributeSpec) -> Any:
-    if spec.expected_type == "string":
-        if not isinstance(value, str):
-            raise ValidationError(
-                f"Attribute '{key}' must be a string",
-                code="invalid_attribute_value",
-            )
-        cleaned = value.strip()
-        if not cleaned:
-            return None
-        if spec.enum_values is not None and cleaned not in spec.enum_values:
-            raise ValidationError(
-                f"Value {cleaned!r} is not allowed for enum attribute '{key}'",
-                code="invalid_attribute_value",
-            )
-        return cleaned
-
     if spec.expected_type == "integer":
         if isinstance(value, int) and not isinstance(value, bool):
             return value
@@ -158,10 +158,21 @@ def _validate_declared_attr(key: str, value: Any, spec: AttributeSpec) -> Any:
             code="invalid_attribute_value",
         )
 
-    raise ValidationError(
-        f"Unsupported schema type for attribute '{key}'",
-        code="invalid_attribute_value",
-    )
+    # Default / unsupported schema types fall back to string (matching schema_builder.py).
+    if not isinstance(value, str):
+        raise ValidationError(
+            f"Attribute '{key}' must be a string",
+            code="invalid_attribute_value",
+        )
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if spec.enum_values is not None and cleaned not in spec.enum_values:
+        raise ValidationError(
+            f"Value {cleaned!r} is not allowed for enum attribute '{key}'",
+            code="invalid_attribute_value",
+        )
+    return cleaned
 
 
 def validate_and_sanitize_attributes(
@@ -252,9 +263,9 @@ def _build_manual_spans(
                 "Provenance span char_end exceeds document length",
                 code="invalid_provenance_span",
             )
-        if item.edit_distance < 0:
+        if item.edit_distance < 0 or item.edit_distance > _MAX_PG_INT32:
             raise ValidationError(
-                "edit_distance must be non-negative",
+                f"edit_distance must be between 0 and {_MAX_PG_INT32}",
                 code="invalid_provenance_span",
             )
         similarity = validate_confidence(item.similarity)
@@ -323,13 +334,13 @@ class GetPersonDetailUseCase:
             if person is None:
                 raise NotFoundError("Person not found", code="person_not_found")
 
-            affiliations, _ = await uow.prosopography.list_affiliations(
+            affiliations, affiliations_total = await uow.prosopography.list_affiliations(
                 workspace_id,
                 person_id=person_id,
                 limit=_DETAIL_RELATED_LIMIT,
                 offset=0,
             )
-            factoids, _ = await uow.prosopography.list_factoids(
+            factoids, factoids_total = await uow.prosopography.list_factoids(
                 workspace_id,
                 person_id=person_id,
                 limit=_DETAIL_RELATED_LIMIT,
@@ -339,7 +350,7 @@ class GetPersonDetailUseCase:
                 workspace_id,
                 [f.id for f in factoids],
             )
-            relations, _ = await uow.prosopography.list_relations(
+            relations, relations_total = await uow.prosopography.list_relations(
                 workspace_id,
                 person_id=person_id,
                 limit=_DETAIL_RELATED_LIMIT,
@@ -360,8 +371,11 @@ class GetPersonDetailUseCase:
         return PersonDetailDTO(
             person=person,
             affiliations=tuple(affiliations),
+            affiliations_total=affiliations_total,
             factoids=factoids_with_spans,
+            factoids_total=factoids_total,
             relations=tuple(relations),
+            relations_total=relations_total,
         )
 
 
@@ -404,6 +418,16 @@ class CreatePersonUseCase:
         if not surname_normalized:
             raise ValidationError("Surname contains no searchable characters", code="empty_surname")
         surname_phonetic = self._text_processor.encode_phonetic_ru(surname)[:_MAX_PHONETIC_CHARS]
+        given_name_normalized = (
+            self._text_processor.normalize_historical_ru(given_name)[:_MAX_SURNAME_CHARS]
+            if given_name
+            else ""
+        )
+        patronymic_normalized = (
+            self._text_processor.normalize_historical_ru(patronymic)[:_MAX_SURNAME_CHARS]
+            if patronymic
+            else ""
+        )
 
         async with self._uow_factory() as uow:
             workspace = await uow.workspaces.get_by_id(data.workspace_id)
@@ -439,6 +463,8 @@ class CreatePersonUseCase:
                     patronymic=patronymic,
                     surname_normalized=surname_normalized,
                     surname_phonetic=surname_phonetic,
+                    given_name_normalized=given_name_normalized,
+                    patronymic_normalized=patronymic_normalized,
                     birth=birth,
                     death=death,
                     attributes=attributes,
@@ -498,11 +524,25 @@ class UpdatePersonUseCase:
                     field_name="given_name",
                     max_len=_MAX_SURNAME_CHARS,
                 )
+                person.given_name_normalized = (
+                    self._text_processor.normalize_historical_ru(person.given_name)[
+                        :_MAX_SURNAME_CHARS
+                    ]
+                    if person.given_name
+                    else ""
+                )
             if not isinstance(data.patronymic, UnsetType):
                 person.patronymic = _clean_optional_text(
                     data.patronymic,
                     field_name="patronymic",
                     max_len=_MAX_SURNAME_CHARS,
+                )
+                person.patronymic_normalized = (
+                    self._text_processor.normalize_historical_ru(person.patronymic)[
+                        :_MAX_SURNAME_CHARS
+                    ]
+                    if person.patronymic
+                    else ""
                 )
 
             person.birth = validate_year_range(
@@ -597,13 +637,17 @@ class GetInstitutionDetailUseCase:
             )
             if institution is None:
                 raise NotFoundError("Institution not found", code="institution_not_found")
-            affiliations, _ = await uow.prosopography.list_affiliations(
+            affiliations, affiliations_total = await uow.prosopography.list_affiliations(
                 workspace_id,
                 institution_id=institution_id,
                 limit=_DETAIL_RELATED_LIMIT,
                 offset=0,
             )
-        return InstitutionDetailDTO(institution=institution, affiliations=tuple(affiliations))
+        return InstitutionDetailDTO(
+            institution=institution,
+            affiliations=tuple(affiliations),
+            affiliations_total=affiliations_total,
+        )
 
 
 class CreateInstitutionUseCase:
@@ -634,7 +678,8 @@ class CreateInstitutionUseCase:
                 data.institution_type,
                 field_name="institution_type",
                 max_len=_MAX_TYPE_CHARS,
-            ).lower()
+                lowercase=True,
+            )
             or "other"
         )
         location = _clean_optional_text(
@@ -699,7 +744,8 @@ class UpdateInstitutionUseCase:
                         data.institution_type,
                         field_name="institution_type",
                         max_len=_MAX_TYPE_CHARS,
-                    ).lower()
+                        lowercase=True,
+                    )
                     or "other"
                 )
             if not isinstance(data.location, UnsetType):
@@ -907,7 +953,8 @@ class CreateFactoidUseCase:
             data.factoid_type,
             field_name="factoid_type",
             max_len=_MAX_TYPE_CHARS,
-        ).lower()
+            lowercase=True,
+        )
         summary = _require_non_empty_text(
             data.summary,
             field_name="summary",
@@ -933,6 +980,18 @@ class CreateFactoidUseCase:
                 is None
             ):
                 raise NotFoundError("Institution not found", code="institution_not_found")
+
+            supplied_chunk_ids = {
+                s.chunk_id for s in data.provenance_spans if s.chunk_id is not None
+            }
+            if supplied_chunk_ids:
+                doc_chunks = await uow.documents.list_chunks(data.workspace_id, data.document_id)
+                valid_chunk_ids = {c.id for c in doc_chunks}
+                if not supplied_chunk_ids.issubset(valid_chunk_ids):
+                    raise NotFoundError(
+                        "Referenced document chunk does not belong to this document",
+                        code="chunk_not_found",
+                    )
 
             factoid_id = uuid4()
             spans_to_add = _build_manual_spans(
@@ -987,7 +1046,8 @@ class UpdateFactoidUseCase:
                     data.factoid_type,
                     field_name="factoid_type",
                     max_len=_MAX_TYPE_CHARS,
-                ).lower()
+                    lowercase=True,
+                )
             if not isinstance(data.summary, UnsetType):
                 factoid.summary = _require_non_empty_text(
                     data.summary,
@@ -1088,7 +1148,8 @@ class CreateRelationUseCase:
             data.relation_type,
             field_name="relation_type",
             max_len=_MAX_TYPE_CHARS,
-        ).lower()
+            lowercase=True,
+        )
         weight = validate_positive_weight(data.weight)
 
         async with self._uow_factory() as uow:
@@ -1141,7 +1202,8 @@ class UpdateRelationUseCase:
                     data.relation_type,
                     field_name="relation_type",
                     max_len=_MAX_TYPE_CHARS,
-                ).lower()
+                    lowercase=True,
+                )
             if not isinstance(data.weight, UnsetType):
                 relation.weight = validate_positive_weight(data.weight)
 
@@ -1181,20 +1243,9 @@ class GetDocumentProvenanceUseCase:
                 workspace_id,
                 document_id,
             )
-            factoids_by_id: dict[UUID, Factoid] = {}
-            offset = 0
-            while True:
-                batch, total = await uow.prosopography.list_factoids(
-                    workspace_id,
-                    document_id=document_id,
-                    limit=_PROVENANCE_FACTOID_PAGE_SIZE,
-                    offset=offset,
-                )
-                for factoid in batch:
-                    factoids_by_id[factoid.id] = factoid
-                offset += len(batch)
-                if not batch or offset >= total:
-                    break
+            factoid_ids = list(dict.fromkeys(span.factoid_id for span in spans))
+            factoids = await uow.prosopography.list_factoids_by_ids(workspace_id, factoid_ids)
+            factoids_by_id = {factoid.id: factoid for factoid in factoids}
 
         entries = tuple(
             DocumentProvenanceEntryDTO(span=span, factoid=factoids_by_id[span.factoid_id])

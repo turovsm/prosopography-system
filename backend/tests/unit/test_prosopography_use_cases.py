@@ -91,3 +91,14 @@ def test_year_range_weight_confidence_and_unset_helpers() -> None:
     assert resolve_unset(UNSET, 1825) == 1825
     assert resolve_unset(None, 1825) is None
     assert resolve_unset(1826, 1825) == 1826
+
+
+def test_validate_and_sanitize_attributes_falls_back_to_string_for_unsupported_types() -> None:
+    schema_config = {"attributes": [{"name": "event_date", "type": "date"}]}
+    assert validate_and_sanitize_attributes(
+        {"event_date": " 1825-12-14 "},
+        schema_config=schema_config,
+    ) == {"event_date": "1825-12-14"}
+    with pytest.raises(ValidationError) as exc_info:
+        validate_and_sanitize_attributes({"event_date": 1825}, schema_config=schema_config)
+    assert exc_info.value.code == "invalid_attribute_value"

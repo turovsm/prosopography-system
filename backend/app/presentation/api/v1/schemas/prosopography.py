@@ -126,10 +126,10 @@ class ProvenanceSpanResponseSchema(BaseModel):
 
 class ManualProvenanceSpanRequestSchema(BaseModel):
     quote_text: str = Field(min_length=1, max_length=4000)
-    char_start: int = Field(ge=0)
-    char_end: int = Field(gt=0)
+    char_start: int = Field(ge=0, le=2_147_483_647)
+    char_end: int = Field(gt=0, le=2_147_483_647)
     chunk_id: UUID | None = None
-    edit_distance: int = Field(default=0, ge=0)
+    edit_distance: int = Field(default=0, ge=0, le=2_147_483_647)
     similarity: float = Field(default=1.0, ge=0.0, le=1.0)
 
 
@@ -204,13 +204,17 @@ class UpdateRelationRequestSchema(BaseModel):
 class PersonDetailResponseSchema(BaseModel):
     person: PersonResponseSchema
     affiliations: list[AffiliationResponseSchema]
+    affiliations_total: int
     factoids: list[FactoidDetailResponseSchema]
+    factoids_total: int
     relations: list[RelationResponseSchema]
+    relations_total: int
 
 
 class InstitutionDetailResponseSchema(BaseModel):
     institution: InstitutionResponseSchema
     affiliations: list[AffiliationResponseSchema]
+    affiliations_total: int
 
 
 class DocumentProvenanceEntryResponseSchema(BaseModel):

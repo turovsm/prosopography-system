@@ -265,6 +265,9 @@ async def get_person(
         affiliations=[to_affiliation_schema(a) for a in detail.affiliations],
         factoids=[to_factoid_detail_schema(f) for f in detail.factoids],
         relations=[to_relation_schema(r) for r in detail.relations],
+        affiliations_total=detail.affiliations_total,
+        factoids_total=detail.factoids_total,
+        relations_total=detail.relations_total,
     )
 
 
@@ -371,6 +374,7 @@ async def get_institution(
     return InstitutionDetailResponseSchema(
         institution=to_institution_schema(detail.institution),
         affiliations=[to_affiliation_schema(a) for a in detail.affiliations],
+        affiliations_total=detail.affiliations_total,
     )
 
 

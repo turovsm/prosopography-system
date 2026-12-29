@@ -81,8 +81,11 @@ class FactoidWithSpansDTO:
 class PersonDetailDTO:
     person: Person
     affiliations: tuple[Affiliation, ...]
+    affiliations_total: int
     factoids: tuple[FactoidWithSpansDTO, ...]
+    factoids_total: int
     relations: tuple[PersonRelation, ...]
+    relations_total: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +119,7 @@ class UpdateInstitutionInput:
 class InstitutionDetailDTO:
     institution: Institution
     affiliations: tuple[Affiliation, ...]
+    affiliations_total: int
 
 
 @dataclass(frozen=True, slots=True)

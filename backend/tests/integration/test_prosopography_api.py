@@ -121,7 +121,7 @@ async def test_prosopography_crud_provenance_quota_and_isolation(
             assert p3_blocked.status_code == 403
             assert p3_blocked.json()["error"]["code"] == "person_quota_exceeded"
 
-            # 2. Search, filter, and PATCH person (explicit null clears death_year_max)
+            # 2. Search (surname + pre-reform normalized given_name), filter, and PATCH person
             list_p = await client.get(
                 f"/api/v1/workspaces/{ws_id}/persons",
                 headers=owner_headers,
@@ -130,6 +130,15 @@ async def test_prosopography_crud_provenance_quota_and_isolation(
             assert list_p.status_code == 200
             assert list_p.json()["total"] == 1
             assert list_p.json()["items"][0]["id"] == p1_id
+
+            list_by_given = await client.get(
+                f"/api/v1/workspaces/{ws_id}/persons",
+                headers=owner_headers,
+                params={"q": "Сергѣй"},
+            )
+            assert list_by_given.status_code == 200
+            assert list_by_given.json()["total"] == 1
+            assert list_by_given.json()["items"][0]["id"] == p1_id
 
             bad_patch = await client.patch(
                 f"/api/v1/workspaces/{ws_id}/persons/{p1_id}",
@@ -154,7 +163,15 @@ async def test_prosopography_crud_provenance_quota_and_isolation(
             assert patch_p1.json()["death_year_max"] is None
             assert patch_p1.json()["death_year_min"] == 1865
 
-            # 3. Institutions (create, duplicate -> 409, patch, list)
+            # 3. Institutions (post-lowercase length check, create, duplicate -> 409)
+            bad_inst_type = await client.post(
+                f"/api/v1/workspaces/{ws_id}/institutions",
+                headers=owner_headers,
+                json={"name": "Длинный тип", "institution_type": "İ" * 100},
+            )
+            assert bad_inst_type.status_code == 422
+            assert bad_inst_type.json()["error"]["code"] == "institution_type_too_long"
+
             inst_resp = await client.post(
                 f"/api/v1/workspaces/{ws_id}/institutions",
                 headers=owner_headers,
@@ -191,9 +208,49 @@ async def test_prosopography_crud_provenance_quota_and_isolation(
             assert aff_resp.status_code == 201
             aff_id = aff_resp.json()["id"]
 
-            # 5. Factoid with manual provenance span
+            # 5. Factoid validation (foreign chunk_id -> 404, edit_distance overflow -> 422) + valid
             quote = "член Южного общества"
             q_start = raw_text.index(quote)
+
+            bad_chunk_fact = await client.post(
+                f"/api/v1/workspaces/{ws_id}/factoids",
+                headers=owner_headers,
+                json={
+                    "document_id": doc_id,
+                    "factoid_type": "career",
+                    "summary": "Чужой чанк",
+                    "provenance_spans": [
+                        {
+                            "quote_text": quote,
+                            "char_start": q_start,
+                            "char_end": q_start + len(quote),
+                            "chunk_id": str(uuid4()),
+                        }
+                    ],
+                },
+            )
+            assert bad_chunk_fact.status_code == 404
+            assert bad_chunk_fact.json()["error"]["code"] == "chunk_not_found"
+
+            bad_dist_fact = await client.post(
+                f"/api/v1/workspaces/{ws_id}/factoids",
+                headers=owner_headers,
+                json={
+                    "document_id": doc_id,
+                    "factoid_type": "career",
+                    "summary": "Переполнение edit_distance",
+                    "provenance_spans": [
+                        {
+                            "quote_text": quote,
+                            "char_start": q_start,
+                            "char_end": q_start + len(quote),
+                            "edit_distance": 2_147_483_648,
+                        }
+                    ],
+                },
+            )
+            assert bad_dist_fact.status_code == 422
+
             fact_resp = await client.post(
                 f"/api/v1/workspaces/{ws_id}/factoids",
                 headers=owner_headers,
@@ -245,7 +302,7 @@ async def test_prosopography_crud_provenance_quota_and_isolation(
             assert rel_resp.status_code == 201
             rel_id = rel_resp.json()["id"]
 
-            # 7. Person dossier & Document Provenance highlighter payload
+            # 7. Person & Institution dossiers (with totals) + Document Provenance payload
             dossier = await client.get(
                 f"/api/v1/workspaces/{ws_id}/persons/{p1_id}",
                 headers=owner_headers,
@@ -253,9 +310,19 @@ async def test_prosopography_crud_provenance_quota_and_isolation(
             assert dossier.status_code == 200
             dossier_body = dossier.json()
             assert len(dossier_body["affiliations"]) == 1
+            assert dossier_body["affiliations_total"] == 1
             assert len(dossier_body["factoids"]) == 1
+            assert dossier_body["factoids_total"] == 1
             assert len(dossier_body["factoids"][0]["provenance_spans"]) == 1
             assert len(dossier_body["relations"]) == 1
+            assert dossier_body["relations_total"] == 1
+
+            inst_detail = await client.get(
+                f"/api/v1/workspaces/{ws_id}/institutions/{inst_id}",
+                headers=owner_headers,
+            )
+            assert inst_detail.status_code == 200
+            assert inst_detail.json()["affiliations_total"] == 1
 
             prov = await client.get(
                 f"/api/v1/workspaces/{ws_id}/documents/{doc_id}/provenance",
