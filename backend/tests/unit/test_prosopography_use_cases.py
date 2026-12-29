@@ -94,11 +94,18 @@ def test_year_range_weight_confidence_and_unset_helpers() -> None:
 
 
 def test_validate_and_sanitize_attributes_falls_back_to_string_for_unsupported_types() -> None:
-    schema_config = {"attributes": [{"name": "event_date", "type": "date"}]}
+    schema_config = {
+        "attributes": [
+            {"name": "event_date", "type": "date", "enum": ["1825-12-14"]},
+        ]
+    }
     assert validate_and_sanitize_attributes(
         {"event_date": " 1825-12-14 "},
         schema_config=schema_config,
     ) == {"event_date": "1825-12-14"}
-    with pytest.raises(ValidationError) as exc_info:
+    with pytest.raises(ValidationError) as type_exc:
         validate_and_sanitize_attributes({"event_date": 1825}, schema_config=schema_config)
-    assert exc_info.value.code == "invalid_attribute_value"
+    assert type_exc.value.code == "invalid_attribute_value"
+    with pytest.raises(ValidationError) as enum_exc:
+        validate_and_sanitize_attributes({"event_date": "1826-01-01"}, schema_config=schema_config)
+    assert enum_exc.value.code == "invalid_attribute_value"

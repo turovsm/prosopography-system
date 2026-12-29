@@ -187,7 +187,11 @@ def validate_and_sanitize_attributes(
             code="too_many_attributes",
         )
 
-    specs = extract_attribute_specs(schema_config) if schema_config is not None else {}
+    specs = (
+        extract_attribute_specs(schema_config, fallback_unsupported_to_string=True)
+        if schema_config is not None
+        else {}
+    )
     cleaned: dict[str, Any] = {}
 
     for raw_key, value in raw_attrs.items():

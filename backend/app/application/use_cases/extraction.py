@@ -194,7 +194,7 @@ class _PersonRegistry:
             self._index_person(person)
 
     def _norm(self, value: str) -> str:
-        stripped = value.strip()
+        stripped = value.strip()[:_MAX_SURNAME_CHARS]
         if not stripped:
             return ""
         return self._text_processor.normalize_historical_ru(stripped)[:_MAX_SURNAME_CHARS]
@@ -270,11 +270,14 @@ class _PersonRegistry:
         uow: UnitOfWorkPort,
         extracted: ExtractedPerson,
     ) -> Person | None:
-        s_norm = self._norm(extracted.surname)
+        surname_raw = extracted.surname.strip()[:_MAX_SURNAME_CHARS]
+        given_raw = extracted.given_name.strip()[:_MAX_SURNAME_CHARS]
+        patronymic_raw = extracted.patronymic.strip()[:_MAX_SURNAME_CHARS]
+        s_norm = self._norm(surname_raw)
         if not s_norm:
             return None
-        g_norm = self._norm(extracted.given_name)
-        p_norm = self._norm(extracted.patronymic)
+        g_norm = self._norm(given_raw)
+        p_norm = self._norm(patronymic_raw)
         key = (s_norm, g_norm, p_norm)
 
         existing = self._by_identity.get(key)
@@ -322,16 +325,14 @@ class _PersonRegistry:
                 code="person_quota_exceeded",
             )
 
-        phonetic = self._text_processor.encode_phonetic_ru(extracted.surname.strip())[
-            :_MAX_PHONETIC_CHARS
-        ]
+        phonetic = self._text_processor.encode_phonetic_ru(surname_raw)[:_MAX_PHONETIC_CHARS]
         person = await uow.prosopography.add_person(
             Person(
                 id=uuid4(),
                 workspace_id=self._workspace_id,
-                surname=extracted.surname.strip()[:_MAX_SURNAME_CHARS],
-                given_name=extracted.given_name.strip()[:_MAX_SURNAME_CHARS],
-                patronymic=extracted.patronymic.strip()[:_MAX_SURNAME_CHARS],
+                surname=surname_raw,
+                given_name=given_raw,
+                patronymic=patronymic_raw,
                 given_name_normalized=g_norm,
                 surname_normalized=s_norm,
                 patronymic_normalized=p_norm,

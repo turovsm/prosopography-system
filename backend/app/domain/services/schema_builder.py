@@ -63,6 +63,7 @@ def extract_attribute_specs(
     schema_config: Mapping[str, Any],
     *,
     key_normalizer: Callable[[str], str] | None = None,
+    fallback_unsupported_to_string: bool = False,
 ) -> dict[str, AttributeSpec]:
     """Parse workspace schema_config attribute definitions into typed AttributeSpec entries."""
     raw_attrs = schema_config.get("attributes")
@@ -80,7 +81,14 @@ def extract_attribute_specs(
             name = item.get("name")
             if isinstance(name, str) and name.strip():
                 raw_type = item.get("type", "string")
-                expected_type = raw_type if isinstance(raw_type, str) else "string"
+                if fallback_unsupported_to_string:
+                    expected_type = (
+                        raw_type
+                        if isinstance(raw_type, str) and raw_type in _ALLOWED_ATTR_TYPES
+                        else "string"
+                    )
+                else:
+                    expected_type = raw_type if isinstance(raw_type, str) else "string"
                 raw_enum = item.get("enum")
                 enum_vals = (
                     frozenset(v.strip() for v in raw_enum if isinstance(v, str) and v.strip())

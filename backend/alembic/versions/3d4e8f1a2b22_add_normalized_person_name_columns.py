@@ -68,6 +68,18 @@ def upgrade() -> None:
                 for row in rows
             ]
             conn.execute(update_stmt, params)
+    else:
+        op.execute(
+            sa.text(
+                "DO $$ BEGIN "
+                "IF EXISTS (SELECT 1 FROM persons "
+                "WHERE given_name <> '' OR patronymic <> '' LIMIT 1) THEN "
+                "RAISE EXCEPTION 'Offline upgrade of revision 3d4e8f1a2b22 cannot backfill "
+                "persons.given_name_normalized and patronymic_normalized; run an online "
+                "migration or backfill existing rows before completing this revision.'; "
+                "END IF; END $$;"
+            )
+        )
 
     op.alter_column("persons", "given_name_normalized", server_default=None)
     op.alter_column("persons", "patronymic_normalized", server_default=None)
