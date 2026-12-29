@@ -7,13 +7,15 @@ from app.domain.entities.corpus import Document, DocumentChunk
 from app.domain.entities.identity import AuditLog, SchemaPreset, User, Workspace
 from app.domain.entities.prosopography import (
     Affiliation,
+    ERCandidate,
     Factoid,
     Institution,
     Person,
+    PersonMergeEvent,
     PersonRelation,
     ProvenanceSpan,
 )
-from app.domain.value_objects.common import DocumentStatus
+from app.domain.value_objects.common import DocumentStatus, ERCandidateStatus, ERDecision
 
 
 class UserRepositoryPort(Protocol):
@@ -309,3 +311,58 @@ class ProsopographyRepositoryPort(Protocol):
         workspace_id: UUID,
         document_id: UUID,
     ) -> None: ...
+
+
+class EntityResolutionRepositoryPort(Protocol):
+    async def upsert_candidates(
+        self, workspace_id: UUID, candidates: Sequence[ERCandidate]
+    ) -> int: ...
+
+    async def get_candidate_by_id(
+        self, workspace_id: UUID, candidate_id: UUID
+    ) -> ERCandidate | None: ...
+
+    async def list_candidates(
+        self,
+        workspace_id: UUID,
+        *,
+        status: ERCandidateStatus | None = None,
+        decision: ERDecision | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[ERCandidate], int]: ...
+
+    async def update_candidate_status(
+        self,
+        workspace_id: UUID,
+        candidate_id: UUID,
+        *,
+        status: ERCandidateStatus,
+        reviewed_by: UUID | None,
+    ) -> ERCandidate: ...
+
+    async def merge_persons(
+        self,
+        workspace_id: UUID,
+        *,
+        source_person_id: UUID,
+        target_person_id: UUID,
+        candidate_id: UUID | None = None,
+        performed_by: UUID | None = None,
+        auto_merge: bool = False,
+    ) -> PersonMergeEvent: ...
+
+    async def revert_merge_event(self, workspace_id: UUID, event_id: UUID) -> PersonMergeEvent: ...
+
+    async def get_merge_event_by_id(
+        self, workspace_id: UUID, event_id: UUID
+    ) -> PersonMergeEvent | None: ...
+
+    async def list_merge_events(
+        self,
+        workspace_id: UUID,
+        *,
+        is_reverted: bool | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[PersonMergeEvent], int]: ...

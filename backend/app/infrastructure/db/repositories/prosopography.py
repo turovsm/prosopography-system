@@ -1,4 +1,4 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
@@ -33,20 +33,18 @@ from app.infrastructure.db.models.prosopography import (
     PersonRelationModel,
     ProvenanceSpanModel,
 )
+from app.infrastructure.db.repositories._helpers import (
+    _PG_FOREIGN_KEY_VIOLATION,
+    _PG_UNIQUE_VIOLATION,
+    _extract_pg_sqlstate,
+    _paginate,
+)
 
 _DOCUMENT_PERSON_LINK_BATCH_SIZE = 5000
-_PG_FOREIGN_KEY_VIOLATION = "23503"
-_PG_UNIQUE_VIOLATION = "23505"
 
 
 def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-def _extract_pg_sqlstate(exc: IntegrityError) -> str | None:
-    orig = getattr(exc.orig, "__cause__", exc.orig)
-    sqlstate = getattr(orig, "sqlstate", None)
-    return str(sqlstate) if sqlstate is not None else None
 
 
 def _build_entity_ref_filters(
@@ -70,28 +68,6 @@ def _build_entity_ref_filters(
 class SqlAlchemyProsopographyRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
-
-    async def _paginate[ModelT, DomainT](
-        self,
-        model_cls: type[ModelT],
-        *,
-        filters: Sequence[Any],
-        order_by: Sequence[Any],
-        limit: int,
-        offset: int,
-        mapper: Callable[[ModelT], DomainT],
-    ) -> tuple[list[DomainT], int]:
-        total = int(
-            (
-                await self._session.scalar(
-                    select(func.count()).select_from(model_cls).where(*filters)
-                )
-            )
-            or 0
-        )
-        stmt = select(model_cls).where(*filters).order_by(*order_by).limit(limit).offset(offset)
-        rows = (await self._session.scalars(stmt)).all()
-        return [mapper(row) for row in rows], total
 
     async def _delete_guarded(
         self,
@@ -251,7 +227,8 @@ class SqlAlchemyProsopographyRepository:
                 <= death_year_to
             )
 
-        return await self._paginate(
+        return await _paginate(
+            self._session,
             PersonModel,
             filters=filters,
             order_by=(PersonModel.core_id.asc(), PersonModel.id.asc()),
@@ -368,7 +345,8 @@ class SqlAlchemyProsopographyRepository:
             loc_pattern = f"%{_escape_like(location)}%"
             filters.append(InstitutionModel.location.ilike(loc_pattern, escape="\\"))
 
-        return await self._paginate(
+        return await _paginate(
+            self._session,
             InstitutionModel,
             filters=filters,
             order_by=(InstitutionModel.core_id.asc(), InstitutionModel.id.asc()),
@@ -495,7 +473,8 @@ class SqlAlchemyProsopographyRepository:
             institution_id=institution_id,
             document_id=document_id,
         )
-        return await self._paginate(
+        return await _paginate(
+            self._session,
             AffiliationModel,
             filters=filters,
             order_by=(AffiliationModel.created_at.desc(), AffiliationModel.id.asc()),
@@ -586,7 +565,8 @@ class SqlAlchemyProsopographyRepository:
         if min_confidence is not None:
             filters.append(FactoidModel.confidence >= min_confidence)
 
-        return await self._paginate(
+        return await _paginate(
+            self._session,
             FactoidModel,
             filters=filters,
             order_by=(FactoidModel.created_at.desc(), FactoidModel.id.asc()),
@@ -762,7 +742,8 @@ class SqlAlchemyProsopographyRepository:
         if relation_type:
             filters.append(PersonRelationModel.relation_type == relation_type)
 
-        return await self._paginate(
+        return await _paginate(
+            self._session,
             PersonRelationModel,
             filters=filters,
             order_by=(PersonRelationModel.created_at.desc(), PersonRelationModel.id.asc()),

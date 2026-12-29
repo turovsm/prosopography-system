@@ -58,6 +58,7 @@ from app.application.use_cases.workspaces import (
     UpdateWorkspaceUseCase,
 )
 from app.core.config import Settings
+from app.domain.ports.compute import EntityResolutionPort
 from app.domain.ports.health import HealthProbePort
 from app.domain.ports.messaging import TaskQueuePort
 from app.domain.ports.unit_of_work import UnitOfWorkPort
@@ -71,6 +72,7 @@ from app.infrastructure.messaging.queue_adapter import CeleryTaskQueueAdapter
 from app.infrastructure.parsers.document_parsers import CompositeDocumentParser
 from app.infrastructure.security.jwt import JwtTokenProvider
 from app.infrastructure.security.password import Argon2PasswordHasher
+from app.integrations.cpp_core.er_adapter import CppEntityResolutionAdapter
 from app.integrations.cpp_core.health import CppCoreHealthProbe
 from app.integrations.cpp_core.text_adapter import CppTextProcessorAdapter
 from app.integrations.llm.client import UniversalLLMExtractor
@@ -100,6 +102,7 @@ class AppContainer:
             max_archive_entry_bytes=settings.ingestion.max_archive_entry_mb * 1024 * 1024,
         )
         self.cpp_text_processor = CppTextProcessorAdapter(settings.cpp)
+        self.cpp_entity_resolution: EntityResolutionPort = CppEntityResolutionAdapter(settings.cpp)
         self.llm_extractor = UniversalLLMExtractor(settings.llm)
         self.task_queue: TaskQueuePort = CeleryTaskQueueAdapter(
             celery_settings=settings.celery,

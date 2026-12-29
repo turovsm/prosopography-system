@@ -1,16 +1,22 @@
+from copy import deepcopy
+
 from app.domain.entities.prosopography import (
     Affiliation,
+    ERCandidate,
     Factoid,
     Institution,
     Person,
+    PersonMergeEvent,
     PersonRelation,
     ProvenanceSpan,
 )
 from app.domain.value_objects.common import TextSpan, YearRange
 from app.infrastructure.db.models.prosopography import (
     AffiliationModel,
+    ERCandidateModel,
     FactoidModel,
     InstitutionModel,
+    PersonMergeEventModel,
     PersonModel,
     PersonRelationModel,
     ProvenanceSpanModel,
@@ -108,5 +114,38 @@ def person_relation_to_domain(model: PersonRelationModel) -> PersonRelation:
         relation_type=model.relation_type,
         weight=model.weight,
         factoid_id=model.factoid_id,
+        created_at=model.created_at,
+    )
+
+
+def er_candidate_to_domain(model: ERCandidateModel) -> ERCandidate:
+    return ERCandidate(
+        id=model.id,
+        workspace_id=model.workspace_id,
+        left_person_id=model.left_person_id,
+        right_person_id=model.right_person_id,
+        total_score=model.total_score,
+        name_score=model.name_score,
+        date_score=model.date_score,
+        context_score=model.context_score,
+        decision=model.decision,
+        status=model.status,
+        reviewed_by=model.reviewed_by,
+        reviewed_at=model.reviewed_at,
+        created_at=model.created_at,
+    )
+
+
+def person_merge_event_to_domain(model: PersonMergeEventModel) -> PersonMergeEvent:
+    return PersonMergeEvent(
+        id=model.id,
+        workspace_id=model.workspace_id,
+        source_person_id=model.source_person_id,
+        target_person_id=model.target_person_id,
+        candidate_id=model.candidate_id,
+        performed_by=model.performed_by,
+        reassigned_refs=deepcopy(model.reassigned_refs_json),
+        is_reverted=model.is_reverted,
+        reverted_at=model.reverted_at,
         created_at=model.created_at,
     )
