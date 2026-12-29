@@ -18,6 +18,12 @@ class DocumentStatus(StrEnum):
     FAILED = "failed"
 
 
+class ChunkingStrategy(StrEnum):
+    AUTO = "auto"
+    PARAGRAPH = "paragraph"
+    SLIDING_WINDOW = "sliding_window"
+
+
 class ERDecision(StrEnum):
     HITL_REVIEW = "hitl_review"
     AUTO_MERGE = "auto_merge"

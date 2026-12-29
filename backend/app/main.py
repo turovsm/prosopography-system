@@ -35,7 +35,7 @@ def create_app(
     redoc_url = f"{cfg.server.api_v1_prefix}/redoc" if cfg.server.docs_enabled else None
     openapi_url = f"{cfg.server.api_v1_prefix}/openapi.json" if cfg.server.docs_enabled else None
 
-    app = FastAPI(
+    application = FastAPI(
         title=cfg.app.name,
         version=cfg.app.version,
         debug=cfg.app.debug,
@@ -44,9 +44,10 @@ def create_app(
         redoc_url=redoc_url,
         openapi_url=openapi_url,
     )
-    app.state.container = app_container
+    application.state.container = app_container
 
-    app.add_middleware(
+    # noinspection PyTypeChecker
+    application.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.server.cors_origins,
         allow_credentials=cfg.server.cors_allow_credentials,
@@ -54,9 +55,9 @@ def create_app(
         allow_headers=cfg.server.cors_allow_headers,
     )
 
-    register_exception_handlers(app)
-    app.include_router(api_router, prefix=cfg.server.api_v1_prefix)
-    return app
+    register_exception_handlers(application)
+    application.include_router(api_router, prefix=cfg.server.api_v1_prefix)
+    return application
 
 
 app = create_app()

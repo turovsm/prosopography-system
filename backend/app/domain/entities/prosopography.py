@@ -21,6 +21,8 @@ class Person:
     core_id: int | None = None
     given_name: str = ""
     patronymic: str = ""
+    given_name_normalized: str = ""
+    patronymic_normalized: str = ""
     birth: YearRange = field(default_factory=YearRange)
     death: YearRange = field(default_factory=YearRange)
     attributes: dict[str, Any] = field(default_factory=dict)
@@ -49,6 +51,7 @@ class Affiliation:
     workspace_id: UUID
     person_id: UUID
     institution_id: UUID
+    document_id: UUID | None = None
     role_title: str = ""
     period: YearRange = field(default_factory=YearRange)
     weight: float = 1.0

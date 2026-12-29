@@ -17,6 +17,7 @@ from app.infrastructure.db.models import (
 )
 from app.infrastructure.db.uow import SqlAlchemyUnitOfWork
 from app.main import create_app
+from tests.integration.helpers import login_auth_headers
 
 
 @pytest_asyncio.fixture
@@ -76,17 +77,9 @@ async def test_auth_tiers_quotas_workspaces_presets_and_admin_flow(
                 )
                 await uow.commit()
 
-            async def _auth_headers(email: str) -> dict[str, str]:
-                resp = await client.post(
-                    "/api/v1/auth/login",
-                    json={"email": email, "password": "SecurePassword!1825"},
-                )
-                assert resp.status_code == 200
-                return {"Authorization": f"Bearer {resp.json()['access_token']}"}
-
-            free_headers = await _auth_headers(free_email)
-            other_headers = await _auth_headers(other_email)
-            admin_headers = await _auth_headers(admin_email)
+            free_headers = await login_auth_headers(client, user_email=free_email)
+            other_headers = await login_auth_headers(client, user_email=other_email)
+            admin_headers = await login_auth_headers(client, user_email=admin_email)
 
             forbidden_preset = await client.post(
                 "/api/v1/presets",

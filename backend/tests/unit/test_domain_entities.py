@@ -19,6 +19,10 @@ _FORBIDDEN_DOMAIN_IMPORTS = frozenset(
         "starlette",
         "jwt",
         "argon2",
+        "docx",
+        "openpyxl",
+        "httpx",
+        "celery",
     }
 )
 

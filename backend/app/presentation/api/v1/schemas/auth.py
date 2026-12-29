@@ -54,3 +54,10 @@ class AuditLogResponseSchema(BaseModel):
     target_id: UUID | None = None
     details: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime | None = None
+
+
+class QueueSnapshotResponseSchema(BaseModel):
+    queue_name: str
+    pending_count: int
+    active_workers: int
+    active_tasks: int

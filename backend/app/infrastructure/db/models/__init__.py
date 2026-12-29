@@ -7,6 +7,7 @@ from app.infrastructure.db.models.identity import (
 )
 from app.infrastructure.db.models.prosopography import (
     AffiliationModel,
+    DocumentPersonModel,
     ERCandidateModel,
     FactoidModel,
     GraphSnapshotModel,
@@ -22,6 +23,7 @@ __all__ = [
     "AuditLogModel",
     "DocumentChunkModel",
     "DocumentModel",
+    "DocumentPersonModel",
     "ERCandidateModel",
     "FactoidModel",
     "GraphSnapshotModel",
