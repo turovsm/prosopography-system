@@ -91,7 +91,11 @@ def extract_attribute_specs(
                     expected_type = raw_type if isinstance(raw_type, str) else "string"
                 raw_enum = item.get("enum")
                 enum_vals = (
-                    frozenset(v.strip() for v in raw_enum if isinstance(v, str) and v.strip())
+                    frozenset(
+                        [v.strip() for v in raw_enum if isinstance(v, str) and v.strip()][
+                            :_MAX_ENUM_VALUES
+                        ]
+                    )
                     if isinstance(raw_enum, list) and expected_type == "string"
                     else None
                 )

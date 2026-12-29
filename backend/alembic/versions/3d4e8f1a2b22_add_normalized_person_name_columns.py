@@ -75,8 +75,8 @@ def upgrade() -> None:
                 "IF EXISTS (SELECT 1 FROM persons "
                 "WHERE given_name <> '' OR patronymic <> '' LIMIT 1) THEN "
                 "RAISE EXCEPTION 'Offline upgrade of revision 3d4e8f1a2b22 cannot backfill "
-                "persons.given_name_normalized and patronymic_normalized; run an online "
-                "migration or backfill existing rows before completing this revision.'; "
+                "persons.given_name_normalized and patronymic_normalized; "
+                "run an online Alembic upgrade (alembic upgrade head) instead.'; "
                 "END IF; END $$;"
             )
         )

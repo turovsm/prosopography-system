@@ -200,7 +200,7 @@ class _PersonRegistry:
         return self._text_processor.normalize_historical_ru(stripped)[:_MAX_SURNAME_CHARS]
 
     def _index_person(self, person: Person) -> None:
-        s_norm = person.surname_normalized or self._norm(person.surname)
+        s_norm = self._norm(person.surname) or person.surname_normalized
         g_norm = self._norm(person.given_name)
         p_norm = self._norm(person.patronymic)
         identity_key = (s_norm, g_norm, p_norm)
