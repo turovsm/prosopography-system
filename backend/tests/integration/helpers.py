@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from uuid import UUID
 
 from httpx import AsyncClient
@@ -31,4 +32,19 @@ async def cleanup_workspace_and_user(
     async with SqlAlchemyUnitOfWork(sessionmaker) as uow:
         await uow.session.execute(delete(WorkspaceModel).where(WorkspaceModel.id == workspace_id))
         await uow.session.execute(delete(UserModel).where(UserModel.id == user_id))
+        await uow.commit()
+
+
+async def cleanup_users_and_workspaces(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    *,
+    user_ids: Sequence[UUID],
+) -> None:
+    if not user_ids:
+        return
+    async with SqlAlchemyUnitOfWork(sessionmaker) as uow:
+        await uow.session.execute(
+            delete(WorkspaceModel).where(WorkspaceModel.owner_id.in_(user_ids))
+        )
+        await uow.session.execute(delete(UserModel).where(UserModel.id.in_(user_ids)))
         await uow.commit()

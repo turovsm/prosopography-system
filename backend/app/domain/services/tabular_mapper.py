@@ -1,7 +1,6 @@
 import math
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from typing import Any
 
 from app.domain.exceptions import ValidationError
@@ -12,6 +11,7 @@ from app.domain.ports.llm import (
     ExtractedInstitution,
     ExtractedPerson,
 )
+from app.domain.services.schema_builder import AttributeSpec, extract_attribute_specs
 
 _YEAR_RE = re.compile(r"\b(\d{3,4})\b")
 _STRICT_INT_RE = re.compile(r"^[+-]?[0-9]+$")
@@ -111,12 +111,6 @@ _KNOWN_CORE_ALIASES: frozenset[str] = frozenset(
 )
 
 
-@dataclass(frozen=True, slots=True)
-class _AttrSpec:
-    expected_type: str
-    enum_values: frozenset[str] | None = None
-
-
 def _normalize_header(header: str) -> str:
     return re.sub(r"\s+", "_", header.strip().lower())
 
@@ -149,36 +143,7 @@ def _normalize_pair(
     return min_year, max_year
 
 
-def _extract_attr_specs(schema_config: Mapping[str, Any]) -> dict[str, _AttrSpec]:
-    raw_attrs = schema_config.get("attributes")
-    if not isinstance(raw_attrs, list):
-        raw_attrs = schema_config.get("person_attributes")
-    if not isinstance(raw_attrs, list):
-        return {}
-
-    specs: dict[str, _AttrSpec] = {}
-    for item in raw_attrs:
-        if isinstance(item, str) and item.strip():
-            specs[_normalize_header(item)] = _AttrSpec(expected_type="string")
-        elif isinstance(item, Mapping):
-            name = item.get("name")
-            if isinstance(name, str) and name.strip():
-                raw_type = item.get("type", "string")
-                expected_type = raw_type if isinstance(raw_type, str) else "string"
-                raw_enum = item.get("enum")
-                enum_vals = (
-                    frozenset(v.strip() for v in raw_enum if isinstance(v, str) and v.strip())
-                    if isinstance(raw_enum, list) and expected_type == "string"
-                    else None
-                )
-                specs[_normalize_header(name)] = _AttrSpec(
-                    expected_type=expected_type,
-                    enum_values=enum_vals if enum_vals else None,
-                )
-    return specs
-
-
-def _coerce_attr_value(raw_value: str, spec: _AttrSpec, *, field_name: str) -> Any:
+def _coerce_attr_value(raw_value: str, spec: AttributeSpec, *, field_name: str) -> Any:
     cleaned = raw_value.strip()
     if not cleaned:
         return None
@@ -257,8 +222,8 @@ def map_tabular_rows_to_extraction(
     schema_config: Mapping[str, Any],
 ) -> ChunkExtractionResult:
     """Deterministically map CSV/XLSX/JSON rows to structured prosopography entities."""
-    attr_specs = _extract_attr_specs(schema_config)
-    default_spec = _AttrSpec(expected_type="string")
+    attr_specs = extract_attribute_specs(schema_config, key_normalizer=_normalize_header)
+    default_spec = AttributeSpec(expected_type="string")
 
     persons: list[ExtractedPerson] = []
     institutions_by_key: dict[str, ExtractedInstitution] = {}

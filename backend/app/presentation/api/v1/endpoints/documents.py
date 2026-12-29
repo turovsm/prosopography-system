@@ -15,6 +15,10 @@ from app.presentation.api.dependencies import (
     get_container,
     get_current_user,
 )
+from app.presentation.api.v1.endpoints.prosopography import (
+    to_factoid_schema,
+    to_provenance_span_schema,
+)
 from app.presentation.api.v1.schemas.documents import (
     DocumentChunkResponseSchema,
     DocumentDetailResponseSchema,
@@ -24,6 +28,10 @@ from app.presentation.api.v1.schemas.documents import (
     ExtractionSummaryResponseSchema,
     ImportTabularDocumentResponseSchema,
     TriggerExtractionRequestSchema,
+)
+from app.presentation.api.v1.schemas.prosopography import (
+    DocumentProvenanceEntryResponseSchema,
+    DocumentProvenanceResponseSchema,
 )
 
 router = APIRouter(prefix="/workspaces/{workspace_id}/documents", tags=["documents"])
@@ -181,6 +189,27 @@ async def get_document(
                 text=chunk.text,
             )
             for chunk in detail.chunks
+        ],
+    )
+
+
+@router.get("/{document_id}/provenance", response_model=DocumentProvenanceResponseSchema)
+async def get_document_provenance(
+    document_id: UUID,
+    workspace: Annotated[Workspace, Depends(get_authorized_workspace)],
+    container: Annotated[AppContainer, Depends(get_container)],
+) -> DocumentProvenanceResponseSchema:
+    use_case = container.build_get_document_provenance_use_case()
+    provenance = await use_case.execute(workspace_id=workspace.id, document_id=document_id)
+    return DocumentProvenanceResponseSchema(
+        document=_to_summary_schema(provenance.document),
+        raw_text=provenance.document.raw_text,
+        entries=[
+            DocumentProvenanceEntryResponseSchema(
+                span=to_provenance_span_schema(entry.span),
+                factoid=to_factoid_schema(entry.factoid),
+            )
+            for entry in provenance.entries
         ],
     )
 

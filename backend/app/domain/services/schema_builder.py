@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -51,6 +51,59 @@ class ExtractionSchemaSpec:
     institution_types: tuple[str, ...]
     relation_types: tuple[str, ...]
     custom_attribute_names: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class AttributeSpec:
+    expected_type: str
+    enum_values: frozenset[str] | None = None
+
+
+def extract_attribute_specs(
+    schema_config: Mapping[str, Any],
+    *,
+    key_normalizer: Callable[[str], str] | None = None,
+    fallback_unsupported_to_string: bool = False,
+) -> dict[str, AttributeSpec]:
+    """Parse workspace schema_config attribute definitions into typed AttributeSpec entries."""
+    raw_attrs = schema_config.get("attributes")
+    if not isinstance(raw_attrs, list):
+        raw_attrs = schema_config.get("person_attributes")
+    if not isinstance(raw_attrs, list):
+        return {}
+
+    normalize = key_normalizer or str.strip
+    specs: dict[str, AttributeSpec] = {}
+    for item in raw_attrs:
+        if isinstance(item, str) and item.strip():
+            specs[normalize(item)] = AttributeSpec(expected_type="string")
+        elif isinstance(item, Mapping):
+            name = item.get("name")
+            if isinstance(name, str) and name.strip():
+                raw_type = item.get("type", "string")
+                if fallback_unsupported_to_string:
+                    expected_type = (
+                        raw_type
+                        if isinstance(raw_type, str) and raw_type in _ALLOWED_ATTR_TYPES
+                        else "string"
+                    )
+                else:
+                    expected_type = raw_type if isinstance(raw_type, str) else "string"
+                raw_enum = item.get("enum")
+                enum_vals = (
+                    frozenset(
+                        [v.strip() for v in raw_enum if isinstance(v, str) and v.strip()][
+                            :_MAX_ENUM_VALUES
+                        ]
+                    )
+                    if isinstance(raw_enum, list) and expected_type == "string"
+                    else None
+                )
+                specs[normalize(name)] = AttributeSpec(
+                    expected_type=expected_type,
+                    enum_values=enum_vals if enum_vals else None,
+                )
+    return specs
 
 
 def _nullable(schema: dict[str, Any]) -> dict[str, Any]:

@@ -15,6 +15,7 @@ from app.application.use_cases._document_helpers import (
     persist_document_with_chunks,
     validate_and_parse_upload,
 )
+from app.application.use_cases._quota_helpers import resolve_max_persons_per_workspace
 from app.domain.entities.corpus import DocumentChunk
 from app.domain.entities.identity import User
 from app.domain.entities.prosopography import (
@@ -94,22 +95,6 @@ def _unanchored_match() -> QuoteMatchResult:
         edit_distance=0,
         similarity=0.0,
     )
-
-
-def _resolve_max_persons_per_workspace(
-    user: User,
-    *,
-    free_max_persons: int,
-    pro_max_persons: int,
-) -> int:
-    if user.role is UserRole.ADMIN:
-        return 0
-    override = user.quota_overrides.get("max_persons_per_workspace")
-    if isinstance(override, int) and not isinstance(override, bool) and override >= 0:
-        return override
-    if user.role is UserRole.PRO:
-        return pro_max_persons
-    return free_max_persons
 
 
 def _extract_workspace_llm_overrides(settings_dict: Mapping[str, Any]) -> LLMOverrideConfig | None:
@@ -209,13 +194,13 @@ class _PersonRegistry:
             self._index_person(person)
 
     def _norm(self, value: str) -> str:
-        stripped = value.strip()
+        stripped = value.strip()[:_MAX_SURNAME_CHARS]
         if not stripped:
             return ""
         return self._text_processor.normalize_historical_ru(stripped)[:_MAX_SURNAME_CHARS]
 
     def _index_person(self, person: Person) -> None:
-        s_norm = person.surname_normalized or self._norm(person.surname)
+        s_norm = self._norm(person.surname) or person.surname_normalized
         g_norm = self._norm(person.given_name)
         p_norm = self._norm(person.patronymic)
         identity_key = (s_norm, g_norm, p_norm)
@@ -285,11 +270,14 @@ class _PersonRegistry:
         uow: UnitOfWorkPort,
         extracted: ExtractedPerson,
     ) -> Person | None:
-        s_norm = self._norm(extracted.surname)
+        surname_raw = extracted.surname.strip()[:_MAX_SURNAME_CHARS]
+        given_raw = extracted.given_name.strip()[:_MAX_SURNAME_CHARS]
+        patronymic_raw = extracted.patronymic.strip()[:_MAX_SURNAME_CHARS]
+        s_norm = self._norm(surname_raw)
         if not s_norm:
             return None
-        g_norm = self._norm(extracted.given_name)
-        p_norm = self._norm(extracted.patronymic)
+        g_norm = self._norm(given_raw)
+        p_norm = self._norm(patronymic_raw)
         key = (s_norm, g_norm, p_norm)
 
         existing = self._by_identity.get(key)
@@ -337,17 +325,17 @@ class _PersonRegistry:
                 code="person_quota_exceeded",
             )
 
-        phonetic = self._text_processor.encode_phonetic_ru(extracted.surname.strip())[
-            :_MAX_PHONETIC_CHARS
-        ]
+        phonetic = self._text_processor.encode_phonetic_ru(surname_raw)[:_MAX_PHONETIC_CHARS]
         person = await uow.prosopography.add_person(
             Person(
                 id=uuid4(),
                 workspace_id=self._workspace_id,
-                surname=extracted.surname.strip()[:_MAX_SURNAME_CHARS],
-                given_name=extracted.given_name.strip()[:_MAX_SURNAME_CHARS],
-                patronymic=extracted.patronymic.strip()[:_MAX_SURNAME_CHARS],
+                surname=surname_raw,
+                given_name=given_raw,
+                patronymic=patronymic_raw,
+                given_name_normalized=g_norm,
                 surname_normalized=s_norm,
+                patronymic_normalized=p_norm,
                 surname_phonetic=phonetic,
                 birth=YearRange(
                     min_year=extracted.birth_year_min,
@@ -739,7 +727,7 @@ class ProcessDocumentExtractionUseCase:
                 )
                 await uow.prosopography.delete_document_extractions(workspace_id, document_id)
 
-                max_persons = _resolve_max_persons_per_workspace(
+                max_persons = resolve_max_persons_per_workspace(
                     owner,
                     free_max_persons=self._free_max_persons,
                     pro_max_persons=self._pro_max_persons,
@@ -907,7 +895,7 @@ class ImportTabularDocumentUseCase:
                 else:
                     factoid_matches.append(_unanchored_match())
 
-            max_persons = _resolve_max_persons_per_workspace(
+            max_persons = resolve_max_persons_per_workspace(
                 owner,
                 free_max_persons=self._free_max_persons,
                 pro_max_persons=self._pro_max_persons,
