@@ -15,6 +15,7 @@ from app.application.use_cases._document_helpers import (
     persist_document_with_chunks,
     validate_and_parse_upload,
 )
+from app.application.use_cases._quota_helpers import resolve_max_persons_per_workspace
 from app.domain.entities.corpus import DocumentChunk
 from app.domain.entities.identity import User
 from app.domain.entities.prosopography import (
@@ -94,22 +95,6 @@ def _unanchored_match() -> QuoteMatchResult:
         edit_distance=0,
         similarity=0.0,
     )
-
-
-def _resolve_max_persons_per_workspace(
-    user: User,
-    *,
-    free_max_persons: int,
-    pro_max_persons: int,
-) -> int:
-    if user.role is UserRole.ADMIN:
-        return 0
-    override = user.quota_overrides.get("max_persons_per_workspace")
-    if isinstance(override, int) and not isinstance(override, bool) and override >= 0:
-        return override
-    if user.role is UserRole.PRO:
-        return pro_max_persons
-    return free_max_persons
 
 
 def _extract_workspace_llm_overrides(settings_dict: Mapping[str, Any]) -> LLMOverrideConfig | None:
@@ -739,7 +724,7 @@ class ProcessDocumentExtractionUseCase:
                 )
                 await uow.prosopography.delete_document_extractions(workspace_id, document_id)
 
-                max_persons = _resolve_max_persons_per_workspace(
+                max_persons = resolve_max_persons_per_workspace(
                     owner,
                     free_max_persons=self._free_max_persons,
                     pro_max_persons=self._pro_max_persons,
@@ -907,7 +892,7 @@ class ImportTabularDocumentUseCase:
                 else:
                     factoid_matches.append(_unanchored_match())
 
-            max_persons = _resolve_max_persons_per_workspace(
+            max_persons = resolve_max_persons_per_workspace(
                 owner,
                 free_max_persons=self._free_max_persons,
                 pro_max_persons=self._pro_max_persons,

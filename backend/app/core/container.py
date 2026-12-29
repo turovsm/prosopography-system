@@ -20,6 +20,32 @@ from app.application.use_cases.extraction import (
     ProcessDocumentExtractionUseCase,
 )
 from app.application.use_cases.health import HealthCheckUseCase
+from app.application.use_cases.prosopography import (
+    CreateAffiliationUseCase,
+    CreateFactoidUseCase,
+    CreateInstitutionUseCase,
+    CreatePersonUseCase,
+    CreateRelationUseCase,
+    DeleteAffiliationUseCase,
+    DeleteFactoidUseCase,
+    DeleteInstitutionUseCase,
+    DeletePersonUseCase,
+    DeleteRelationUseCase,
+    GetDocumentProvenanceUseCase,
+    GetFactoidDetailUseCase,
+    GetInstitutionDetailUseCase,
+    GetPersonDetailUseCase,
+    ListAffiliationsUseCase,
+    ListFactoidsUseCase,
+    ListInstitutionsUseCase,
+    ListPersonsUseCase,
+    ListRelationsUseCase,
+    UpdateAffiliationUseCase,
+    UpdateFactoidUseCase,
+    UpdateInstitutionUseCase,
+    UpdatePersonUseCase,
+    UpdateRelationUseCase,
+)
 from app.application.use_cases.workspaces import (
     AuthorizeWorkspaceAccessUseCase,
     CreateSchemaPresetUseCase,
@@ -239,3 +265,95 @@ class AppContainer:
             uow_factory=self.create_uow,
             task_queue=self.task_queue,
         )
+
+    def build_list_persons_use_case(self) -> ListPersonsUseCase:
+        return ListPersonsUseCase(
+            uow_factory=self.create_uow,
+            text_processor=self.cpp_text_processor,
+        )
+
+    def build_get_person_detail_use_case(self) -> GetPersonDetailUseCase:
+        return GetPersonDetailUseCase(uow_factory=self.create_uow)
+
+    def build_create_person_use_case(self) -> CreatePersonUseCase:
+        return CreatePersonUseCase(
+            uow_factory=self.create_uow,
+            text_processor=self.cpp_text_processor,
+            free_max_persons=self.settings.quota.free_max_persons_per_workspace,
+            pro_max_persons=self.settings.quota.pro_max_persons_per_workspace,
+        )
+
+    def build_update_person_use_case(self) -> UpdatePersonUseCase:
+        return UpdatePersonUseCase(
+            uow_factory=self.create_uow,
+            text_processor=self.cpp_text_processor,
+        )
+
+    def build_delete_person_use_case(self) -> DeletePersonUseCase:
+        return DeletePersonUseCase(uow_factory=self.create_uow)
+
+    def build_list_institutions_use_case(self) -> ListInstitutionsUseCase:
+        return ListInstitutionsUseCase(
+            uow_factory=self.create_uow,
+            text_processor=self.cpp_text_processor,
+        )
+
+    def build_get_institution_detail_use_case(self) -> GetInstitutionDetailUseCase:
+        return GetInstitutionDetailUseCase(uow_factory=self.create_uow)
+
+    def build_create_institution_use_case(self) -> CreateInstitutionUseCase:
+        return CreateInstitutionUseCase(
+            uow_factory=self.create_uow,
+            text_processor=self.cpp_text_processor,
+        )
+
+    def build_update_institution_use_case(self) -> UpdateInstitutionUseCase:
+        return UpdateInstitutionUseCase(
+            uow_factory=self.create_uow,
+            text_processor=self.cpp_text_processor,
+        )
+
+    def build_delete_institution_use_case(self) -> DeleteInstitutionUseCase:
+        return DeleteInstitutionUseCase(uow_factory=self.create_uow)
+
+    def build_list_affiliations_use_case(self) -> ListAffiliationsUseCase:
+        return ListAffiliationsUseCase(uow_factory=self.create_uow)
+
+    def build_create_affiliation_use_case(self) -> CreateAffiliationUseCase:
+        return CreateAffiliationUseCase(uow_factory=self.create_uow)
+
+    def build_update_affiliation_use_case(self) -> UpdateAffiliationUseCase:
+        return UpdateAffiliationUseCase(uow_factory=self.create_uow)
+
+    def build_delete_affiliation_use_case(self) -> DeleteAffiliationUseCase:
+        return DeleteAffiliationUseCase(uow_factory=self.create_uow)
+
+    def build_list_factoids_use_case(self) -> ListFactoidsUseCase:
+        return ListFactoidsUseCase(uow_factory=self.create_uow)
+
+    def build_get_factoid_detail_use_case(self) -> GetFactoidDetailUseCase:
+        return GetFactoidDetailUseCase(uow_factory=self.create_uow)
+
+    def build_create_factoid_use_case(self) -> CreateFactoidUseCase:
+        return CreateFactoidUseCase(uow_factory=self.create_uow)
+
+    def build_update_factoid_use_case(self) -> UpdateFactoidUseCase:
+        return UpdateFactoidUseCase(uow_factory=self.create_uow)
+
+    def build_delete_factoid_use_case(self) -> DeleteFactoidUseCase:
+        return DeleteFactoidUseCase(uow_factory=self.create_uow)
+
+    def build_list_relations_use_case(self) -> ListRelationsUseCase:
+        return ListRelationsUseCase(uow_factory=self.create_uow)
+
+    def build_create_relation_use_case(self) -> CreateRelationUseCase:
+        return CreateRelationUseCase(uow_factory=self.create_uow)
+
+    def build_update_relation_use_case(self) -> UpdateRelationUseCase:
+        return UpdateRelationUseCase(uow_factory=self.create_uow)
+
+    def build_delete_relation_use_case(self) -> DeleteRelationUseCase:
+        return DeleteRelationUseCase(uow_factory=self.create_uow)
+
+    def build_get_document_provenance_use_case(self) -> GetDocumentProvenanceUseCase:
+        return GetDocumentProvenanceUseCase(uow_factory=self.create_uow)
