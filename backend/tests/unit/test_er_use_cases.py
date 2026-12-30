@@ -190,7 +190,7 @@ async def test_phases_and_one_recheck_for_shared_survivor() -> None:
     assert summary.auto_merged_count == 2 and summary.skipped_auto_merges == 1
     assert summary.merge_event_ids == tuple(e.id for e in events)
     case.write.er.load_er_inputs.assert_awaited_once_with(
-        RUN.workspace_id, max_persons=3, person_ids=[C, B, A]
+        RUN.workspace_id, max_persons=3, person_ids=[C, B, A], for_update=True
     )
     assert case.write.er.merge_persons.await_args_list == [
         call(

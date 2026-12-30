@@ -21,6 +21,14 @@ _Threshold = Annotated[float, Field(strict=True, ge=0, le=1, allow_inf_nan=False
 _Weight = Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)]
 
 
+def _contains_nonfinite(value: object) -> bool:
+    if isinstance(value, dict):
+        return any(_contains_nonfinite(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_contains_nonfinite(item) for item in value)
+    return isinstance(value, float) and not math.isfinite(value)
+
+
 class RunEntityResolutionRequestSchema(_ERRequestSchema):
     auto_merge_threshold: _Threshold | None = None
     hitl_threshold: _Threshold | None = None
@@ -35,9 +43,7 @@ class RunEntityResolutionRequestSchema(_ERRequestSchema):
     @classmethod
     def reject_nonfinite_numbers(cls, data: object) -> object:
         # FastAPI echoes invalid inputs in its validation response, which cannot encode infinity.
-        if isinstance(data, dict) and any(
-            isinstance(value, float) and not math.isfinite(value) for value in data.values()
-        ):
+        if _contains_nonfinite(data):
             raise ValidationError("ER parameters must be finite", code="invalid_er_config")
         return data
 

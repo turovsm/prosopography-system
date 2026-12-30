@@ -121,7 +121,12 @@ class SqlAlchemyEntityResolutionRepository:
         return {p.id: p for p in rows}
 
     async def load_er_inputs(
-        self, workspace_id: UUID, *, max_persons: int, person_ids: Sequence[UUID] | None = None
+        self,
+        workspace_id: UUID,
+        *,
+        max_persons: int,
+        person_ids: Sequence[UUID] | None = None,
+        for_update: bool = False,
     ) -> list[ERPersonInput]:
         stmt = select(
             Person.id,
@@ -139,32 +144,34 @@ class SqlAlchemyEntityResolutionRepository:
             if not person_ids:
                 return []
             stmt = stmt.where(Person.id == _ids(person_ids))
-        rows = (
-            await self._session.execute(
-                stmt.order_by(Person.core_id, Person.id).limit(max_persons + 1)
-            )
-        ).all()
-        institutions: dict[UUID, list[UUID]] = {}
+        if for_update:
+            stmt = stmt.order_by(Person.id).with_for_update()
+        else:
+            stmt = stmt.order_by(Person.core_id, Person.id)
+        rows = (await self._session.execute(stmt.limit(max_persons + 1))).all()
+        institutions: dict[UUID, set[UUID]] = {}
         documents: dict[UUID, list[UUID]] = {}
         # A caller detecting overflow needs only the length, never the context joins.
         if 0 < len(rows) <= max_persons:
             ids = _ids([row.id for row in rows])
-            affiliations = (
-                select(Affiliation.person_id, Affiliation.institution_id)
-                .where(Affiliation.workspace_id == workspace_id, Affiliation.person_id == ids)
-                .distinct()
-                .order_by(Affiliation.person_id, Affiliation.institution_id)
+            affiliations = select(Affiliation.person_id, Affiliation.institution_id).where(
+                Affiliation.workspace_id == workspace_id, Affiliation.person_id == ids
             )
+            links = select(Link.person_id, Link.document_id).where(
+                Link.workspace_id == workspace_id, Link.person_id == ids
+            )
+            if for_update:
+                # PostgreSQL disallows DISTINCT with FOR UPDATE. Lock in merge order.
+                affiliations = affiliations.order_by(Affiliation.id).with_for_update()
+                links = links.order_by(Link.document_id, Link.person_id).with_for_update()
+            else:
+                affiliations = affiliations.distinct()
+                links = links.order_by(Link.person_id, Link.document_id)
             for person_id, institution_id in await self._session.execute(affiliations):
-                institutions.setdefault(person_id, []).append(institution_id)
-            links = (
-                select(Link.person_id, Link.document_id)
-                .where(Link.workspace_id == workspace_id, Link.person_id == ids)
-                .order_by(Link.person_id, Link.document_id)
-            )
+                institutions.setdefault(person_id, set()).add(institution_id)
             for person_id, document_id in await self._session.execute(links):
                 documents.setdefault(person_id, []).append(document_id)
-        return [
+        inputs = [
             ERPersonInput(
                 person_id=row.id,
                 core_id=row.core_id,
@@ -176,11 +183,15 @@ class SqlAlchemyEntityResolutionRepository:
                 birth_max=row.birth_year_max,
                 death_min=row.death_year_min,
                 death_max=row.death_year_max,
-                institution_ids=tuple(institutions.get(row.id, ())),
+                institution_ids=tuple(sorted(institutions.get(row.id, ()))),
                 document_ids=tuple(documents.get(row.id, ())),
             )
             for row in rows
         ]
+
+        if for_update:
+            inputs.sort(key=lambda item: (item.core_id, item.person_id))
+        return inputs
 
     async def list_persons_by_ids(
         self, workspace_id: UUID, person_ids: Sequence[UUID]

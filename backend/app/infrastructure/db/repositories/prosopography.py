@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from itertools import batched
 from typing import Any
 from uuid import UUID
 
@@ -145,6 +146,24 @@ class SqlAlchemyProsopographyRepository:
         rows = (await self._session.scalars(stmt)).all()
         return [person_to_domain(row) for row in rows]
 
+    async def lock_persons_for_reference(
+        self, workspace_id: UUID, person_ids: Sequence[UUID]
+    ) -> dict[UUID, Person]:
+        persons: dict[UUID, Person] = {}
+        # Preserve a global lock order even across batches of extraction results.
+        ids = sorted(set(person_ids))
+        for batch in batched(ids, _DOCUMENT_PERSON_LINK_BATCH_SIZE):
+            stmt = (
+                select(PersonModel)
+                .where(PersonModel.workspace_id == workspace_id, PersonModel.id.in_(batch))
+                .order_by(PersonModel.id.asc())
+                .with_for_update(read=True)
+                .execution_options(populate_existing=True)
+            )
+            for row in await self._session.scalars(stmt):
+                persons[row.id] = person_to_domain(row)
+        return persons
+
     async def link_document_persons(
         self,
         workspace_id: UUID,
@@ -154,8 +173,12 @@ class SqlAlchemyProsopographyRepository:
         unique_ids = list(dict.fromkeys(person_ids))
         if not unique_ids:
             return
-        for start in range(0, len(unique_ids), _DOCUMENT_PERSON_LINK_BATCH_SIZE):
-            batch = unique_ids[start : start + _DOCUMENT_PERSON_LINK_BATCH_SIZE]
+        persons = await self.lock_persons_for_reference(workspace_id, unique_ids)
+        if len(persons) != len(unique_ids):
+            raise NotFoundError("Person not found", code="person_not_found")
+        if any(person.is_merged for person in persons.values()):
+            raise ConflictError("Cannot link documents to a merged person", code="person_is_merged")
+        for batch in batched(unique_ids, _DOCUMENT_PERSON_LINK_BATCH_SIZE):
             stmt = (
                 pg_insert(DocumentPersonModel)
                 .values(
@@ -614,7 +637,7 @@ class SqlAlchemyProsopographyRepository:
         await self._session.refresh(model)
         return factoid_to_domain(model)
 
-    async def update_factoid(self, factoid: Factoid) -> Factoid:
+    async def update_factoid(self, factoid: Factoid, *, update_person_id: bool = True) -> Factoid:
         stmt = select(FactoidModel).where(
             FactoidModel.workspace_id == factoid.workspace_id,
             FactoidModel.id == factoid.id,
@@ -622,7 +645,8 @@ class SqlAlchemyProsopographyRepository:
         model: FactoidModel | None = await self._session.scalar(stmt)
         if model is None:
             raise NotFoundError("Factoid not found", code="factoid_not_found")
-        model.person_id = factoid.person_id
+        if update_person_id:
+            model.person_id = factoid.person_id
         model.institution_id = factoid.institution_id
         model.factoid_type = factoid.factoid_type
         model.summary = factoid.summary

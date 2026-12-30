@@ -1,5 +1,5 @@
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -55,6 +55,16 @@ _MAX_ATTR_KEY_CHARS = 64
 _MAX_ATTR_COUNT = 100
 _DETAIL_RELATED_LIMIT = 500
 _MAX_PG_INT32 = 2_147_483_647
+
+
+async def _require_active_persons(
+    uow: UnitOfWorkPort, workspace_id: UUID, person_ids: Sequence[UUID]
+) -> None:
+    persons = await uow.prosopography.lock_persons_for_reference(workspace_id, person_ids)
+    if any(person_id not in persons for person_id in person_ids):
+        raise NotFoundError("Person not found", code="person_not_found")
+    if any(person.is_merged for person in persons.values()):
+        raise ConflictError("Cannot attach references to a merged person", code="person_is_merged")
 
 
 def resolve_unset[T](incoming: T | Unset, current: T) -> T:
@@ -817,8 +827,7 @@ class CreateAffiliationUseCase:
         weight = validate_positive_weight(data.weight)
 
         async with self._uow_factory() as uow:
-            if await uow.prosopography.get_person_by_id(data.workspace_id, data.person_id) is None:
-                raise NotFoundError("Person not found", code="person_not_found")
+            await _require_active_persons(uow, data.workspace_id, [data.person_id])
             if (
                 await uow.prosopography.get_institution_by_id(
                     data.workspace_id,
@@ -972,10 +981,8 @@ class CreateFactoidUseCase:
             document = await uow.documents.get_by_id(data.workspace_id, data.document_id)
             if document is None:
                 raise NotFoundError("Document not found", code="document_not_found")
-            if data.person_id is not None and (
-                await uow.prosopography.get_person_by_id(data.workspace_id, data.person_id) is None
-            ):
-                raise NotFoundError("Person not found", code="person_not_found")
+            if data.person_id is not None:
+                await _require_active_persons(uow, data.workspace_id, [data.person_id])
             if data.institution_id is not None and (
                 await uow.prosopography.get_institution_by_id(
                     data.workspace_id,
@@ -1058,13 +1065,11 @@ class UpdateFactoidUseCase:
                     field_name="summary",
                     max_len=_MAX_SUMMARY_CHARS,
                 )
-            if not isinstance(data.person_id, UnsetType):
-                if data.person_id is not None and (
-                    await uow.prosopography.get_person_by_id(data.workspace_id, data.person_id)
-                    is None
-                ):
-                    raise NotFoundError("Person not found", code="person_not_found")
-                factoid.person_id = data.person_id
+            new_person_id = resolve_unset(data.person_id, factoid.person_id)
+            person_changed = new_person_id != factoid.person_id
+            if person_changed and new_person_id is not None:
+                await _require_active_persons(uow, data.workspace_id, [new_person_id])
+            factoid.person_id = new_person_id
             if not isinstance(data.institution_id, UnsetType):
                 if data.institution_id is not None and (
                     await uow.prosopography.get_institution_by_id(
@@ -1085,8 +1090,11 @@ class UpdateFactoidUseCase:
             if not isinstance(data.attributes, UnsetType):
                 factoid.attributes = validate_and_sanitize_attributes(data.attributes)
 
-            updated = await uow.prosopography.update_factoid(factoid)
-            if updated.person_id is not None:
+            # A concurrent merge may have reassigned the factoid since our initial read.
+            updated = await uow.prosopography.update_factoid(
+                factoid, update_person_id=person_changed
+            )
+            if person_changed and updated.person_id is not None:
                 await uow.prosopography.link_document_persons(
                     data.workspace_id,
                     updated.document_id,
@@ -1157,16 +1165,9 @@ class CreateRelationUseCase:
         weight = validate_positive_weight(data.weight)
 
         async with self._uow_factory() as uow:
-            if (
-                await uow.prosopography.get_person_by_id(data.workspace_id, data.source_person_id)
-                is None
-            ):
-                raise NotFoundError("Source person not found", code="person_not_found")
-            if (
-                await uow.prosopography.get_person_by_id(data.workspace_id, data.target_person_id)
-                is None
-            ):
-                raise NotFoundError("Target person not found", code="person_not_found")
+            await _require_active_persons(
+                uow, data.workspace_id, [data.source_person_id, data.target_person_id]
+            )
             if data.factoid_id is not None and (
                 await uow.prosopography.get_factoid_by_id(data.workspace_id, data.factoid_id)
                 is None

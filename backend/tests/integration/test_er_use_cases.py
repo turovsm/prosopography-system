@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -5,7 +6,7 @@ from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, event, select
+from sqlalchemy import delete, event, func, select
 
 from app.application.dto.er import (
     ApproveERCandidateInput,
@@ -30,9 +31,11 @@ from app.domain.entities.prosopography import (
 )
 from app.domain.exceptions import ConflictError, NotFoundError, ValidationError
 from app.domain.ports.compute import ERInputRecord, ERMatchResult, ERRunConfig
+from app.domain.ports.repositories import ERPersonInput
 from app.domain.value_objects.common import ERCandidateStatus as Status
 from app.domain.value_objects.common import ERDecision, YearRange
-from app.infrastructure.db.models import AuditLogModel
+from app.infrastructure.db.models import AffiliationModel, AuditLogModel
+from app.infrastructure.db.repositories.er import SqlAlchemyEntityResolutionRepository
 from app.infrastructure.db.repositories.identity import SqlAlchemyAuditLogRepository
 from tests.integration.helpers import cleanup_users_and_workspaces
 
@@ -128,6 +131,16 @@ async def _seed(db: WorkspaceER) -> list[Person]:
         return people
 
 
+async def _add_job_factoid(db: WorkspaceER, person_id: UUID) -> tuple[UUID, Factoid]:
+    async with db.container.create_uow() as uow:
+        doc_id = (await uow.er.load_er_inputs(db.ws, max_persons=4))[0].document_ids[0]
+        fact = await uow.prosopography.add_factoid(
+            Factoid(uuid4(), db.ws, doc_id, "job", "teacher", person_id, person_id)
+        )
+        await uow.commit()
+        return doc_id, fact
+
+
 @contextmanager
 def _queries(container: AppContainer) -> Iterator[list[str]]:
     statements: list[str] = []
@@ -151,6 +164,7 @@ async def test_bulk_inputs_and_pair_lookup(db: WorkspaceER) -> None:
         with _queries(db.container) as statements:
             inputs = await uow.er.load_er_inputs(db.ws, max_persons=4)
         assert len(statements) == 3
+        assert await uow.er.load_er_inputs(db.ws, max_persons=4, for_update=True) == inputs
         assert [p.person_id for p in inputs] == [a, b, c, d]
         assert [p.core_id for p in inputs] == [p.core_id for p in people]
         assert len(inputs[0].institution_ids) == len(inputs[0].document_ids) == 1
@@ -313,12 +327,7 @@ async def test_manual_merge_and_reversal(db: WorkspaceER, reject_first: bool) ->
         )
         summary = await db.run()
         assert summary.skipped_auto_merges == 1 and summary.auto_merged_count == 0
-    async with app.create_uow() as uow:
-        doc_id = (await uow.er.load_er_inputs(db.ws, max_persons=4))[0].document_ids[0]
-        fact = await uow.prosopography.add_factoid(
-            Factoid(uuid4(), db.ws, doc_id, "job", "teacher", a.id, a.id)
-        )
-        await uow.commit()
+    doc_id, fact = await _add_job_factoid(db, a.id)
     merged = await app.build_merge_persons_use_case().execute(
         MergePersonsInput(db.ws, db.user, a.id, b.id)
     )
@@ -419,3 +428,102 @@ async def test_audit_failure_rolls_back_run(
         assert await uow.er.list_candidates(db.ws) == ([], 0)
         assert await uow.er.list_merge_events(db.ws) == ([], 0)
     assert not await db.audits()
+
+
+@pytest.mark.parametrize("delete_first", [True, False])
+async def test_auto_merge_serializes_affiliation_delete(
+    db: WorkspaceER, monkeypatch: pytest.MonkeyPatch, delete_first: bool
+) -> None:
+    survivor, *_ = await _seed(db)
+    sessions = db.container.db_manager.sessionmaker
+    load = SqlAlchemyEntityResolutionRepository.__dict__["load_er_inputs"]
+    start_delete = asyncio.Event()
+    committed = asyncio.Event()
+
+    async with sessions() as writer:
+        pid = await writer.scalar(select(func.pg_backend_pid()))
+
+        async def delete_context() -> None:
+            await start_delete.wait()
+            # Both roles refer to the same institution. Remove the entire context token.
+            await writer.execute(
+                delete(AffiliationModel).where(
+                    AffiliationModel.workspace_id == db.ws,
+                    AffiliationModel.person_id == survivor.id,
+                )
+            )
+            if not delete_first:
+                # The audit becomes visible only after the Phase 3 transaction commits.
+                assert await writer.scalar(
+                    select(AuditLogModel.id).where(
+                        AuditLogModel.workspace_id == db.ws,
+                        AuditLogModel.action == "er.run",
+                    )
+                )
+            await writer.commit()
+            committed.set()
+
+        async def recheck(
+            repo: SqlAlchemyEntityResolutionRepository,
+            workspace_id: UUID,
+            *,
+            max_persons: int,
+            person_ids: Sequence[UUID] | None = None,
+            for_update: bool = False,
+        ) -> list[ERPersonInput]:
+            if for_update and delete_first:
+                start_delete.set()
+                await committed.wait()
+            inputs: list[ERPersonInput] = await load(
+                repo,
+                workspace_id,
+                max_persons=max_persons,
+                person_ids=person_ids,
+                for_update=for_update,
+            )
+            if for_update and not delete_first:
+                start_delete.set()
+                # Observe a real PostgreSQL wait before allowing the merge to proceed.
+                async with sessions() as observer:
+                    while True:
+                        if await observer.scalar(select(func.pg_blocking_pids(pid))):
+                            break
+                        await asyncio.sleep(0.01)
+            return inputs
+
+        monkeypatch.setattr(SqlAlchemyEntityResolutionRepository, "load_er_inputs", recheck)
+        async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+            group.create_task(delete_context())
+            result = await db.run()
+    assert committed.is_set()
+    assert result.auto_merged_count == int(not delete_first)
+    assert result.skipped_auto_merges == int(delete_first)
+
+
+async def test_document_links_reject_merged_persons(db: WorkspaceER) -> None:
+    source, target, other, _ = await _seed(db)
+    async with db.container.create_uow() as uow:
+        document_id = (await uow.er.load_er_inputs(db.ws, max_persons=4))[0].document_ids[0]
+        await uow.er.merge_persons(db.ws, source_person_id=source.id, target_person_id=target.id)
+        with pytest.raises(ConflictError) as err:
+            await uow.prosopography.link_document_persons(db.ws, document_id, [other.id, source.id])
+        assert err.value.code == "person_is_merged"
+        inputs = await uow.er.load_er_inputs(db.ws, max_persons=4, person_ids=[other.id])
+        assert inputs[0].document_ids == ()
+
+
+async def test_summary_edit_preserves_concurrent_merge(db: WorkspaceER) -> None:
+    source, target, *_ = await _seed(db)
+    _, fact = await _add_job_factoid(db, source.id)
+
+    async with db.container.create_uow() as editor:
+        stale = await editor.prosopography.get_factoid_by_id(db.ws, fact.id)
+        assert stale is not None
+        await db.container.build_merge_persons_use_case().execute(
+            MergePersonsInput(db.ws, db.user, source.id, target.id)
+        )
+        edited = await editor.prosopography.update_factoid(
+            replace(stale, summary="head teacher"), update_person_id=False
+        )
+        assert edited.summary == "head teacher"
+        assert edited.person_id == target.id and edited.original_person_id == source.id

@@ -196,10 +196,17 @@ async def test_er_run_validation_and_configuration(api: ERApi) -> None:
         {"hitl_threshold": 0.8, "auto_merge_threshold": 0.7},
     ):
         _error(await client.post("er/run", json=invalid), 422, "invalid_er_config")
-    for number in ("1e999", "NaN", "Infinity", "-Infinity"):
+    for raw_body in (
+        '{"weight_date":1e999}',
+        '{"weight_date":NaN}',
+        '{"weight_date":Infinity}',
+        '{"weight_date":-Infinity}',
+        '{"weight_date":[1e999]}',
+        '{"unknown":{"nested":NaN}}',
+    ):
         response = await client.post(
             "er/run",
-            content='{"weight_date":' + number + "}",
+            content=raw_body,
             headers={"Content-Type": "application/json"},
         )
         _error(response, 422, "invalid_er_config")
@@ -426,3 +433,51 @@ async def test_er_workspace_authorization_and_isolation(api: ERApi) -> None:
     _error(await client.get(f"{other_url}/{path}"), 404, "er_candidate_not_found")
     _error(await client.post(f"{other_url}/{revert}"), 404, "er_merge_event_not_found")
     _error(await client.post(f"{other_url}/persons/merge", json=payload), 404, "person_not_found")
+
+
+async def test_merged_person_rejects_new_references(api: ERApi) -> None:
+    client = api.client
+    source = await api.create("persons", surname="Иванов")
+    target = await api.create("persons", surname="Ивановъ")
+    other = await api.create("persons", surname="Петров")
+    document = await api.upload()
+    institution = await api.create("institutions", name="Училище")
+    _ok(
+        await client.post(
+            "persons/merge",
+            json={
+                "source_person_id": source,
+                "target_person_id": target,
+            },
+        )
+    )
+
+    for path, fields in (
+        ("factoids", {"document_id": document, "factoid_type": "career", "summary": "Учитель"}),
+        ("affiliations", {"institution_id": institution, "document_id": document}),
+    ):
+        denied = await client.post(path, json={**fields, "person_id": source})
+        _error(denied, 409, "person_is_merged")
+        created = await client.post(path, json={**fields, "person_id": target})
+        assert created.status_code == 201 and created.json()["person_id"] == target
+
+    fact_id = await api.create(
+        "factoids", document_id=document, factoid_type="career", summary="Служил", person_id=other
+    )
+    fact_path = f"factoids/{fact_id}"
+    _error(await client.patch(fact_path, json={"person_id": source}), 409, "person_is_merged")
+    assert _ok(await client.get(fact_path))["person_id"] == other
+    assigned = _ok(await client.patch(fact_path, json={"person_id": target}))
+    assert assigned["person_id"] == target and assigned["original_person_id"] == other
+    edited = _ok(await client.patch(fact_path, json={"summary": "Преподавал"}))
+    assert edited["person_id"] == target and edited["summary"] == "Преподавал"
+
+    for first, second in (
+        ("source_person_id", "target_person_id"),
+        ("target_person_id", "source_person_id"),
+    ):
+        relation = {second: other, "relation_type": "colleague"}
+        denied = await client.post("relations", json={**relation, first: source})
+        _error(denied, 409, "person_is_merged")
+        created = await client.post("relations", json={**relation, first: target})
+        assert created.status_code == 201 and created.json()[first] == target

@@ -189,6 +189,7 @@ class RunEntityResolutionUseCase:
             data.workspace_id,
             max_persons=self._max_er_batch_size,
             person_ids=participants,
+            for_update=True,
         )
         original = {p.person_id: p for p in persons}
         eligible = {p.person_id for p in current if original.get(p.person_id) == p}

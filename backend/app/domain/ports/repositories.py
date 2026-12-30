@@ -156,6 +156,10 @@ class ProsopographyRepositoryPort(Protocol):
         document_id: UUID,
     ) -> list[Person]: ...
 
+    async def lock_persons_for_reference(
+        self, workspace_id: UUID, person_ids: Sequence[UUID]
+    ) -> dict[UUID, Person]: ...
+
     async def link_document_persons(
         self,
         workspace_id: UUID,
@@ -264,7 +268,9 @@ class ProsopographyRepositoryPort(Protocol):
 
     async def add_factoid(self, factoid: Factoid) -> Factoid: ...
 
-    async def update_factoid(self, factoid: Factoid) -> Factoid: ...
+    async def update_factoid(
+        self, factoid: Factoid, *, update_person_id: bool = True
+    ) -> Factoid: ...
 
     async def delete_factoid(self, workspace_id: UUID, factoid_id: UUID) -> None: ...
 
@@ -332,7 +338,12 @@ class ERPersonInput:
 
 class EntityResolutionRepositoryPort(Protocol):
     async def load_er_inputs(
-        self, workspace_id: UUID, *, max_persons: int, person_ids: Sequence[UUID] | None = None
+        self,
+        workspace_id: UUID,
+        *,
+        max_persons: int,
+        person_ids: Sequence[UUID] | None = None,
+        for_update: bool = False,
     ) -> list[ERPersonInput]:
         """Return at most max_persons + 1 rows. Overflow rows omit context."""
         ...
