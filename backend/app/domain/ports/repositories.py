@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 from uuid import UUID
@@ -7,13 +8,15 @@ from app.domain.entities.corpus import Document, DocumentChunk
 from app.domain.entities.identity import AuditLog, SchemaPreset, User, Workspace
 from app.domain.entities.prosopography import (
     Affiliation,
+    ERCandidate,
     Factoid,
     Institution,
     Person,
+    PersonMergeEvent,
     PersonRelation,
     ProvenanceSpan,
 )
-from app.domain.value_objects.common import DocumentStatus
+from app.domain.value_objects.common import DocumentStatus, ERCandidateStatus, ERDecision
 
 
 class UserRepositoryPort(Protocol):
@@ -153,6 +156,10 @@ class ProsopographyRepositoryPort(Protocol):
         document_id: UUID,
     ) -> list[Person]: ...
 
+    async def lock_persons_for_reference(
+        self, workspace_id: UUID, person_ids: Sequence[UUID]
+    ) -> dict[UUID, Person]: ...
+
     async def link_document_persons(
         self,
         workspace_id: UUID,
@@ -261,7 +268,9 @@ class ProsopographyRepositoryPort(Protocol):
 
     async def add_factoid(self, factoid: Factoid) -> Factoid: ...
 
-    async def update_factoid(self, factoid: Factoid) -> Factoid: ...
+    async def update_factoid(
+        self, factoid: Factoid, *, update_person_id: bool = True
+    ) -> Factoid: ...
 
     async def delete_factoid(self, workspace_id: UUID, factoid_id: UUID) -> None: ...
 
@@ -309,3 +318,93 @@ class ProsopographyRepositoryPort(Protocol):
         workspace_id: UUID,
         document_id: UUID,
     ) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ERPersonInput:
+    person_id: UUID
+    core_id: int
+    surname: str
+    given_name: str
+    patronymic: str
+    surname_phonetic: str
+    birth_min: int | None
+    birth_max: int | None
+    death_min: int | None
+    death_max: int | None
+    institution_ids: tuple[UUID, ...]
+    document_ids: tuple[UUID, ...]
+
+
+class EntityResolutionRepositoryPort(Protocol):
+    async def load_er_inputs(
+        self,
+        workspace_id: UUID,
+        *,
+        max_persons: int,
+        person_ids: Sequence[UUID] | None = None,
+        for_update: bool = False,
+    ) -> list[ERPersonInput]:
+        """Return at most max_persons + 1 rows. Overflow rows omit context."""
+        ...
+
+    async def list_persons_by_ids(
+        self, workspace_id: UUID, person_ids: Sequence[UUID]
+    ) -> list[Person]: ...
+
+    async def list_candidates_by_pairs(
+        self, workspace_id: UUID, pairs: Sequence[tuple[UUID, UUID]]
+    ) -> list[ERCandidate]: ...
+
+    async def upsert_candidates(
+        self, workspace_id: UUID, candidates: Sequence[ERCandidate]
+    ) -> int: ...
+
+    async def get_candidate_by_id(
+        self, workspace_id: UUID, candidate_id: UUID
+    ) -> ERCandidate | None: ...
+
+    async def list_candidates(
+        self,
+        workspace_id: UUID,
+        *,
+        status: ERCandidateStatus | None = None,
+        decision: ERDecision | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[ERCandidate], int]: ...
+
+    async def update_candidate_status(
+        self,
+        workspace_id: UUID,
+        candidate_id: UUID,
+        *,
+        status: ERCandidateStatus,
+        reviewed_by: UUID | None,
+    ) -> ERCandidate: ...
+
+    async def merge_persons(
+        self,
+        workspace_id: UUID,
+        *,
+        source_person_id: UUID,
+        target_person_id: UUID,
+        candidate_id: UUID | None = None,
+        performed_by: UUID | None = None,
+        auto_merge: bool = False,
+    ) -> PersonMergeEvent: ...
+
+    async def revert_merge_event(self, workspace_id: UUID, event_id: UUID) -> PersonMergeEvent: ...
+
+    async def get_merge_event_by_id(
+        self, workspace_id: UUID, event_id: UUID
+    ) -> PersonMergeEvent | None: ...
+
+    async def list_merge_events(
+        self,
+        workspace_id: UUID,
+        *,
+        is_reverted: bool | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[PersonMergeEvent], int]: ...

@@ -1,4 +1,5 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
+from itertools import batched
 from typing import Any
 from uuid import UUID
 
@@ -33,20 +34,18 @@ from app.infrastructure.db.models.prosopography import (
     PersonRelationModel,
     ProvenanceSpanModel,
 )
+from app.infrastructure.db.repositories._helpers import (
+    _PG_FOREIGN_KEY_VIOLATION,
+    _PG_UNIQUE_VIOLATION,
+    _extract_pg_sqlstate,
+    _paginate,
+)
 
 _DOCUMENT_PERSON_LINK_BATCH_SIZE = 5000
-_PG_FOREIGN_KEY_VIOLATION = "23503"
-_PG_UNIQUE_VIOLATION = "23505"
 
 
 def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-def _extract_pg_sqlstate(exc: IntegrityError) -> str | None:
-    orig = getattr(exc.orig, "__cause__", exc.orig)
-    sqlstate = getattr(orig, "sqlstate", None)
-    return str(sqlstate) if sqlstate is not None else None
 
 
 def _build_entity_ref_filters(
@@ -70,28 +69,6 @@ def _build_entity_ref_filters(
 class SqlAlchemyProsopographyRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
-
-    async def _paginate[ModelT, DomainT](
-        self,
-        model_cls: type[ModelT],
-        *,
-        filters: Sequence[Any],
-        order_by: Sequence[Any],
-        limit: int,
-        offset: int,
-        mapper: Callable[[ModelT], DomainT],
-    ) -> tuple[list[DomainT], int]:
-        total = int(
-            (
-                await self._session.scalar(
-                    select(func.count()).select_from(model_cls).where(*filters)
-                )
-            )
-            or 0
-        )
-        stmt = select(model_cls).where(*filters).order_by(*order_by).limit(limit).offset(offset)
-        rows = (await self._session.scalars(stmt)).all()
-        return [mapper(row) for row in rows], total
 
     async def _delete_guarded(
         self,
@@ -169,6 +146,24 @@ class SqlAlchemyProsopographyRepository:
         rows = (await self._session.scalars(stmt)).all()
         return [person_to_domain(row) for row in rows]
 
+    async def lock_persons_for_reference(
+        self, workspace_id: UUID, person_ids: Sequence[UUID]
+    ) -> dict[UUID, Person]:
+        persons: dict[UUID, Person] = {}
+        # Preserve a global lock order even across batches of extraction results.
+        ids = sorted(set(person_ids))
+        for batch in batched(ids, _DOCUMENT_PERSON_LINK_BATCH_SIZE):
+            stmt = (
+                select(PersonModel)
+                .where(PersonModel.workspace_id == workspace_id, PersonModel.id.in_(batch))
+                .order_by(PersonModel.id.asc())
+                .with_for_update(read=True)
+                .execution_options(populate_existing=True)
+            )
+            for row in await self._session.scalars(stmt):
+                persons[row.id] = person_to_domain(row)
+        return persons
+
     async def link_document_persons(
         self,
         workspace_id: UUID,
@@ -178,8 +173,12 @@ class SqlAlchemyProsopographyRepository:
         unique_ids = list(dict.fromkeys(person_ids))
         if not unique_ids:
             return
-        for start in range(0, len(unique_ids), _DOCUMENT_PERSON_LINK_BATCH_SIZE):
-            batch = unique_ids[start : start + _DOCUMENT_PERSON_LINK_BATCH_SIZE]
+        persons = await self.lock_persons_for_reference(workspace_id, unique_ids)
+        if len(persons) != len(unique_ids):
+            raise NotFoundError("Person not found", code="person_not_found")
+        if any(person.is_merged for person in persons.values()):
+            raise ConflictError("Cannot link documents to a merged person", code="person_is_merged")
+        for batch in batched(unique_ids, _DOCUMENT_PERSON_LINK_BATCH_SIZE):
             stmt = (
                 pg_insert(DocumentPersonModel)
                 .values(
@@ -251,7 +250,8 @@ class SqlAlchemyProsopographyRepository:
                 <= death_year_to
             )
 
-        return await self._paginate(
+        return await _paginate(
+            self._session,
             PersonModel,
             filters=filters,
             order_by=(PersonModel.core_id.asc(), PersonModel.id.asc()),
@@ -368,7 +368,8 @@ class SqlAlchemyProsopographyRepository:
             loc_pattern = f"%{_escape_like(location)}%"
             filters.append(InstitutionModel.location.ilike(loc_pattern, escape="\\"))
 
-        return await self._paginate(
+        return await _paginate(
+            self._session,
             InstitutionModel,
             filters=filters,
             order_by=(InstitutionModel.core_id.asc(), InstitutionModel.id.asc()),
@@ -495,7 +496,8 @@ class SqlAlchemyProsopographyRepository:
             institution_id=institution_id,
             document_id=document_id,
         )
-        return await self._paginate(
+        return await _paginate(
+            self._session,
             AffiliationModel,
             filters=filters,
             order_by=(AffiliationModel.created_at.desc(), AffiliationModel.id.asc()),
@@ -586,7 +588,8 @@ class SqlAlchemyProsopographyRepository:
         if min_confidence is not None:
             filters.append(FactoidModel.confidence >= min_confidence)
 
-        return await self._paginate(
+        return await _paginate(
+            self._session,
             FactoidModel,
             filters=filters,
             order_by=(FactoidModel.created_at.desc(), FactoidModel.id.asc()),
@@ -634,7 +637,7 @@ class SqlAlchemyProsopographyRepository:
         await self._session.refresh(model)
         return factoid_to_domain(model)
 
-    async def update_factoid(self, factoid: Factoid) -> Factoid:
+    async def update_factoid(self, factoid: Factoid, *, update_person_id: bool = True) -> Factoid:
         stmt = select(FactoidModel).where(
             FactoidModel.workspace_id == factoid.workspace_id,
             FactoidModel.id == factoid.id,
@@ -642,7 +645,8 @@ class SqlAlchemyProsopographyRepository:
         model: FactoidModel | None = await self._session.scalar(stmt)
         if model is None:
             raise NotFoundError("Factoid not found", code="factoid_not_found")
-        model.person_id = factoid.person_id
+        if update_person_id:
+            model.person_id = factoid.person_id
         model.institution_id = factoid.institution_id
         model.factoid_type = factoid.factoid_type
         model.summary = factoid.summary
@@ -762,7 +766,8 @@ class SqlAlchemyProsopographyRepository:
         if relation_type:
             filters.append(PersonRelationModel.relation_type == relation_type)
 
-        return await self._paginate(
+        return await _paginate(
+            self._session,
             PersonRelationModel,
             filters=filters,
             order_by=(PersonRelationModel.created_at.desc(), PersonRelationModel.id.asc()),

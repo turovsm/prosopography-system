@@ -13,6 +13,16 @@ from app.application.use_cases.documents import (
     ListWorkspaceDocumentsUseCase,
     UploadDocumentUseCase,
 )
+from app.application.use_cases.er import (
+    ApproveERCandidateUseCase,
+    GetERCandidateDetailUseCase,
+    ListERCandidatesUseCase,
+    ListMergeEventsUseCase,
+    MergePersonsUseCase,
+    RejectERCandidateUseCase,
+    RevertPersonMergeUseCase,
+    RunEntityResolutionUseCase,
+)
 from app.application.use_cases.extraction import (
     EnqueueDocumentExtractionUseCase,
     GetQueueStatsAdminUseCase,
@@ -58,6 +68,7 @@ from app.application.use_cases.workspaces import (
     UpdateWorkspaceUseCase,
 )
 from app.core.config import Settings
+from app.domain.ports.compute import EntityResolutionPort, ERRunConfig
 from app.domain.ports.health import HealthProbePort
 from app.domain.ports.messaging import TaskQueuePort
 from app.domain.ports.unit_of_work import UnitOfWorkPort
@@ -71,6 +82,7 @@ from app.infrastructure.messaging.queue_adapter import CeleryTaskQueueAdapter
 from app.infrastructure.parsers.document_parsers import CompositeDocumentParser
 from app.infrastructure.security.jwt import JwtTokenProvider
 from app.infrastructure.security.password import Argon2PasswordHasher
+from app.integrations.cpp_core.er_adapter import CppEntityResolutionAdapter
 from app.integrations.cpp_core.health import CppCoreHealthProbe
 from app.integrations.cpp_core.text_adapter import CppTextProcessorAdapter
 from app.integrations.llm.client import UniversalLLMExtractor
@@ -100,6 +112,7 @@ class AppContainer:
             max_archive_entry_bytes=settings.ingestion.max_archive_entry_mb * 1024 * 1024,
         )
         self.cpp_text_processor = CppTextProcessorAdapter(settings.cpp)
+        self.cpp_entity_resolution: EntityResolutionPort = CppEntityResolutionAdapter(settings.cpp)
         self.llm_extractor = UniversalLLMExtractor(settings.llm)
         self.task_queue: TaskQueuePort = CeleryTaskQueueAdapter(
             celery_settings=settings.celery,
@@ -357,3 +370,41 @@ class AppContainer:
 
     def build_get_document_provenance_use_case(self) -> GetDocumentProvenanceUseCase:
         return GetDocumentProvenanceUseCase(uow_factory=self.create_uow)
+
+    def build_run_entity_resolution_use_case(self) -> RunEntityResolutionUseCase:
+        er = self.settings.er
+        return RunEntityResolutionUseCase(
+            uow_factory=self.create_uow,
+            entity_resolution=self.cpp_entity_resolution,
+            default_config=ERRunConfig(
+                auto_merge_threshold=er.auto_merge_threshold,
+                hitl_threshold=er.hitl_threshold,
+                chrono_window_years=er.chrono_window_years,
+                weight_name=er.weight_name,
+                weight_date=er.weight_date,
+                weight_context=er.weight_context,
+                min_surname_jw=er.min_surname_jw,
+            ),
+            max_er_batch_size=self.settings.cpp.max_er_batch_size,
+        )
+
+    def build_list_er_candidates_use_case(self) -> ListERCandidatesUseCase:
+        return ListERCandidatesUseCase(uow_factory=self.create_uow)
+
+    def build_get_er_candidate_detail_use_case(self) -> GetERCandidateDetailUseCase:
+        return GetERCandidateDetailUseCase(uow_factory=self.create_uow)
+
+    def build_approve_er_candidate_use_case(self) -> ApproveERCandidateUseCase:
+        return ApproveERCandidateUseCase(uow_factory=self.create_uow)
+
+    def build_reject_er_candidate_use_case(self) -> RejectERCandidateUseCase:
+        return RejectERCandidateUseCase(uow_factory=self.create_uow)
+
+    def build_merge_persons_use_case(self) -> MergePersonsUseCase:
+        return MergePersonsUseCase(uow_factory=self.create_uow)
+
+    def build_revert_person_merge_use_case(self) -> RevertPersonMergeUseCase:
+        return RevertPersonMergeUseCase(uow_factory=self.create_uow)
+
+    def build_list_merge_events_use_case(self) -> ListMergeEventsUseCase:
+        return ListMergeEventsUseCase(uow_factory=self.create_uow)

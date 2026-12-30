@@ -6,12 +6,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.domain.ports.repositories import (
     AuditLogRepositoryPort,
     DocumentRepositoryPort,
+    EntityResolutionRepositoryPort,
     ProsopographyRepositoryPort,
     SchemaPresetRepositoryPort,
     UserRepositoryPort,
     WorkspaceRepositoryPort,
 )
 from app.infrastructure.db.repositories.corpus import SqlAlchemyDocumentRepository
+from app.infrastructure.db.repositories.er import SqlAlchemyEntityResolutionRepository
 from app.infrastructure.db.repositories.identity import (
     SqlAlchemyAuditLogRepository,
     SqlAlchemySchemaPresetRepository,
@@ -31,6 +33,7 @@ class SqlAlchemyUnitOfWork:
         self._audit_logs: SqlAlchemyAuditLogRepository | None = None
         self._documents: SqlAlchemyDocumentRepository | None = None
         self._prosopography: SqlAlchemyProsopographyRepository | None = None
+        self._er: SqlAlchemyEntityResolutionRepository | None = None
 
     @property
     def session(self) -> AsyncSession:
@@ -74,6 +77,12 @@ class SqlAlchemyUnitOfWork:
             raise RuntimeError("UnitOfWork is not active; use 'async with uow:'")
         return self._prosopography
 
+    @property
+    def er(self) -> EntityResolutionRepositoryPort:
+        if self._er is None:
+            raise RuntimeError("UnitOfWork is not active; use 'async with uow:'")
+        return self._er
+
     async def __aenter__(self) -> Self:
         session = self._sessionmaker()
         self._session = session
@@ -83,6 +92,7 @@ class SqlAlchemyUnitOfWork:
         self._audit_logs = SqlAlchemyAuditLogRepository(session)
         self._documents = SqlAlchemyDocumentRepository(session)
         self._prosopography = SqlAlchemyProsopographyRepository(session)
+        self._er = SqlAlchemyEntityResolutionRepository(session)
         return self
 
     async def __aexit__(
@@ -105,6 +115,7 @@ class SqlAlchemyUnitOfWork:
             self._audit_logs = None
             self._documents = None
             self._prosopography = None
+            self._er = None
 
     async def commit(self) -> None:
         await self.session.commit()
