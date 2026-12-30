@@ -1,14 +1,17 @@
 import asyncio
-import math
 from collections.abc import Sequence
 from dataclasses import asdict
 
 import prosopo_core
-from pydantic import ValidationError as SettingsError
 
-from app.core.config import CppCoreSettings, EntityResolutionSettings
+from app.core.config import CppCoreSettings
 from app.domain.exceptions import ValidationError
-from app.domain.ports.compute import ERInputRecord, ERMatchResult, ERRunConfig
+from app.domain.ports.compute import (
+    ERInputRecord,
+    ERMatchResult,
+    ERRunConfig,
+    validate_er_run_config,
+)
 from app.domain.value_objects.common import ERDecision
 
 _DECISIONS = {
@@ -57,15 +60,7 @@ class CppEntityResolutionAdapter:
                 f"ER batch exceeds CPP__MAX_ER_BATCH_SIZE ({self._settings.max_er_batch_size})",
                 code="cpp_er_batch_budget_exceeded",
             )
-        try:
-            EntityResolutionSettings.model_validate(asdict(config), strict=True)
-        except SettingsError as exc:
-            raise ValidationError("Invalid ER configuration", code="invalid_er_config") from exc
-        if config.chrono_window_years > 32767 or not all(
-            math.isfinite(weight)
-            for weight in (config.weight_name, config.weight_date, config.weight_context)
-        ):
-            raise ValidationError("Invalid ER window or weights", code="invalid_er_config")
+        validate_er_run_config(config)
         if len(records) < 2:
             return []
         return await asyncio.to_thread(self._run_sync, tuple(records), config)

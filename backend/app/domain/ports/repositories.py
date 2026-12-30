@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 from uuid import UUID
@@ -313,7 +314,37 @@ class ProsopographyRepositoryPort(Protocol):
     ) -> None: ...
 
 
+@dataclass(frozen=True, slots=True)
+class ERPersonInput:
+    person_id: UUID
+    core_id: int
+    surname: str
+    given_name: str
+    patronymic: str
+    surname_phonetic: str
+    birth_min: int | None
+    birth_max: int | None
+    death_min: int | None
+    death_max: int | None
+    institution_ids: tuple[UUID, ...]
+    document_ids: tuple[UUID, ...]
+
+
 class EntityResolutionRepositoryPort(Protocol):
+    async def load_er_inputs(
+        self, workspace_id: UUID, *, max_persons: int, person_ids: Sequence[UUID] | None = None
+    ) -> list[ERPersonInput]:
+        """Return at most max_persons + 1 rows. Overflow rows omit context."""
+        ...
+
+    async def list_persons_by_ids(
+        self, workspace_id: UUID, person_ids: Sequence[UUID]
+    ) -> list[Person]: ...
+
+    async def list_candidates_by_pairs(
+        self, workspace_id: UUID, pairs: Sequence[tuple[UUID, UUID]]
+    ) -> list[ERCandidate]: ...
+
     async def upsert_candidates(
         self, workspace_id: UUID, candidates: Sequence[ERCandidate]
     ) -> int: ...

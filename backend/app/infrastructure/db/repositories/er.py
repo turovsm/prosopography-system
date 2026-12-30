@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from itertools import batched
 from uuid import UUID, uuid4
 
-from sqlalchemy import Select, any_, cast, delete, insert, or_, select, update
+from sqlalchemy import Select, any_, cast, delete, insert, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -15,12 +15,15 @@ from sqlalchemy.orm import load_only
 from sqlalchemy.sql.elements import CollectionAggregate, ColumnElement
 
 from app.domain.entities.prosopography import ERCandidate, PersonMergeEvent
+from app.domain.entities.prosopography import Person as DomainPerson
 from app.domain.exceptions import ConflictError, NotFoundError, ValidationError
+from app.domain.ports.repositories import ERPersonInput
 from app.domain.value_objects.common import ERCandidateStatus as Status
 from app.domain.value_objects.common import ERDecision
 from app.infrastructure.db.mappers.prosopography import (
     er_candidate_to_domain,
     person_merge_event_to_domain,
+    person_to_domain,
 )
 from app.infrastructure.db.models import AffiliationModel as Affiliation
 from app.infrastructure.db.models import DocumentPersonModel as Link
@@ -82,7 +85,7 @@ class SqlAlchemyEntityResolutionRepository:
         try:
             async with self._session.begin_nested():
                 # PostgreSQL FOR NO KEY UPDATE serializes ER writers within this tenant.
-                workspace = await self._session.scalar(
+                workspace: UUID | None = await self._session.scalar(
                     select(WorkspaceModel.id)
                     .where(WorkspaceModel.id == workspace_id)
                     .with_for_update(key_share=True)
@@ -116,6 +119,99 @@ class SqlAlchemyEntityResolutionRepository:
         if len(rows) != len(ids):
             raise NotFoundError("Person not found", code="person_not_found")
         return {p.id: p for p in rows}
+
+    async def load_er_inputs(
+        self, workspace_id: UUID, *, max_persons: int, person_ids: Sequence[UUID] | None = None
+    ) -> list[ERPersonInput]:
+        stmt = select(
+            Person.id,
+            Person.core_id,
+            Person.surname,
+            Person.given_name,
+            Person.patronymic,
+            Person.surname_phonetic,
+            Person.birth_year_min,
+            Person.birth_year_max,
+            Person.death_year_min,
+            Person.death_year_max,
+        ).where(Person.workspace_id == workspace_id, Person.is_merged.is_(False))
+        if person_ids is not None:
+            if not person_ids:
+                return []
+            stmt = stmt.where(Person.id == _ids(person_ids))
+        rows = (
+            await self._session.execute(
+                stmt.order_by(Person.core_id, Person.id).limit(max_persons + 1)
+            )
+        ).all()
+        institutions: dict[UUID, list[UUID]] = {}
+        documents: dict[UUID, list[UUID]] = {}
+        # A caller detecting overflow needs only the length, never the context joins.
+        if 0 < len(rows) <= max_persons:
+            ids = _ids([row.id for row in rows])
+            affiliations = (
+                select(Affiliation.person_id, Affiliation.institution_id)
+                .where(Affiliation.workspace_id == workspace_id, Affiliation.person_id == ids)
+                .distinct()
+                .order_by(Affiliation.person_id, Affiliation.institution_id)
+            )
+            for person_id, institution_id in await self._session.execute(affiliations):
+                institutions.setdefault(person_id, []).append(institution_id)
+            links = (
+                select(Link.person_id, Link.document_id)
+                .where(Link.workspace_id == workspace_id, Link.person_id == ids)
+                .order_by(Link.person_id, Link.document_id)
+            )
+            for person_id, document_id in await self._session.execute(links):
+                documents.setdefault(person_id, []).append(document_id)
+        return [
+            ERPersonInput(
+                person_id=row.id,
+                core_id=row.core_id,
+                surname=row.surname,
+                given_name=row.given_name,
+                patronymic=row.patronymic,
+                surname_phonetic=row.surname_phonetic,
+                birth_min=row.birth_year_min,
+                birth_max=row.birth_year_max,
+                death_min=row.death_year_min,
+                death_max=row.death_year_max,
+                institution_ids=tuple(institutions.get(row.id, ())),
+                document_ids=tuple(documents.get(row.id, ())),
+            )
+            for row in rows
+        ]
+
+    async def list_persons_by_ids(
+        self, workspace_id: UUID, person_ids: Sequence[UUID]
+    ) -> list[DomainPerson]:
+        if not person_ids:
+            return []
+        # Historical reviewed candidates can reference merged persons.
+        stmt = (
+            select(Person)
+            .where(Person.workspace_id == workspace_id, Person.id == _ids(sorted(set(person_ids))))
+            .order_by(Person.id)
+        )
+        return [person_to_domain(row) for row in await self._session.scalars(stmt)]
+
+    async def list_candidates_by_pairs(
+        self, workspace_id: UUID, pairs: Sequence[tuple[UUID, UUID]]
+    ) -> list[ERCandidate]:
+        canonical = sorted({(min(a, b), max(a, b)) for a, b in pairs})
+        result: list[ERCandidate] = []
+        for batch in batched(canonical, _BATCH_SIZE):
+            stmt = (
+                select(Candidate)
+                .where(
+                    Candidate.workspace_id == workspace_id,
+                    tuple_(Candidate.left_person_id, Candidate.right_person_id).in_(batch),
+                )
+                .order_by(Candidate.left_person_id, Candidate.right_person_id)
+                .execution_options(populate_existing=True)
+            )
+            result.extend(er_candidate_to_domain(row) for row in await self._session.scalars(stmt))
+        return result
 
     async def upsert_candidates(self, workspace_id: UUID, candidates: Sequence[ERCandidate]) -> int:
         pairs: dict[tuple[UUID, UUID], ERCandidate] = {}
